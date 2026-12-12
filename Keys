@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Lubuntu/X11: Alt+J sends G; Alt+K sends H.
+if [[ "${XDG_SESSION_TYPE:-x11}" == "wayland" ]]; then
+  echo "This installer requires an X11 desktop session."
+  exit 1
+fi
+
+sudo apt-get update
+sudo apt-get install -y xbindkeys xdotool
+
+mkdir -p "$HOME/.config/autostart"
+CFG="$HOME/.xbindkeysrc"
+if [[ -f "$CFG" ]]; then
+  cp "$CFG" "$CFG.backup.$(date +%Y%m%d-%H%M%S)"
+fi
+
+cat > "$CFG" <<'EOF'
+"xdotool key --clearmodifiers g"
+  Alt + j
+
+"xdotool key --clearmodifiers h"
+  Alt + k
+EOF
+
+pkill -x xbindkeys 2>/dev/null || true
+xbindkeys
+
+cat > "$HOME/.config/autostart/keys-remap.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Alt J and Alt K key remap
+Comment=Alt+J sends G; Alt+K sends H
+Exec=$(command -v xbindkeys)
+X-GNOME-Autostart-enabled=true
+EOF
+
+echo "Installed: Alt+J sends G; Alt+K sends H."
+echo "It will start automatically at your next login."
+echo "To stop now: pkill -x xbindkeys"
