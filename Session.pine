@@ -46,7 +46,7 @@ type SessBox
     float lo
     int startBar
     int startKey
-    bool on
+    bool on = false
     line devHi
     line devLo
     label hiLbl

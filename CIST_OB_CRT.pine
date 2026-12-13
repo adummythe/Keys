@@ -132,12 +132,12 @@ bullCisdWeak := bullCisdWeak and not cisdConsolidating
 bearCisdWeak := bearCisdWeak and not cisdConsolidating
 bool bullCisdRecent = ta.barssince(bullCisd or bullCisdWeak) < cisdValidBarsInput
 bool bearCisdRecent = ta.barssince(bearCisd or bearCisdWeak) < cisdValidBarsInput
-var line[] cisdLines = array.new_line()
-var float[] cisdLvls = array.new_float()
-var bool[] cisdIsBull = array.new_bool()
-var bool[] cisdIsWeak = array.new_bool()
-var int[] cisdBars = array.new_int()
-var bool[] cisdHasText = array.new_bool()
+var array<line> cisdLines = array.new_line()
+var array<float> cisdLvls = array.new_float()
+var array<bool> cisdIsBull = array.new_bool()
+var array<bool> cisdIsWeak = array.new_bool()
+var array<int> cisdBars = array.new_int()
+var array<bool> cisdHasText = array.new_bool()
 cisdAlternateInput = input.bool(true, "CISD: text on first of each direction only", group="CISD", tooltip="On: the first CISD after a change of direction prints its line AND its text. Further CISDs in the same direction still draw their line, but without text, until a CISD in the opposite direction happens (then that one gets the text). Off: every CISD gets text. Only affects what is drawn, not the Require-CISD entry filter.")
 var int cisdState = 0
 bool cisdBullAny = bullCisd or bullCisdWeak
@@ -224,15 +224,15 @@ if close > open
     lastUpOpen := open
     lastUpClose := close
 
-var box[] obBoxes = array.new_box()
-var line[] obMids = array.new_line()
-var label[] obLbls = array.new_label()
-var float[] obTops = array.new_float()
-var float[] obBots = array.new_float()
-var bool[] obIsBullArr = array.new_bool()
-var int[] obKind = array.new_int()
-var int[] obTouch = array.new_int()
-var bool[] obWasIn = array.new_bool()
+var array<box> obBoxes = array.new_box()
+var array<line> obMids = array.new_line()
+var array<label> obLbls = array.new_label()
+var array<float> obTops = array.new_float()
+var array<float> obBots = array.new_float()
+var array<bool> obIsBullArr = array.new_bool()
+var array<int> obKind = array.new_int()
+var array<int> obTouch = array.new_int()
+var array<bool> obWasIn = array.new_bool()
 var int lastObBullUsed = na
 var int lastObBearUsed = na
 var int obMarkCountBull = 0
@@ -506,7 +506,7 @@ float crtUpperWick = high - math.max(open, close)
 float crtLowerWick = math.min(open, close) - low
 float crtTotalWick = crtUpperWick + crtLowerWick
 float crtTotalSize = high - low
-bool crtIsLarge = (crtTotalWick / crtTotalSize) <= crtMaxWickInput
+bool crtIsLarge = crtTotalSize > 0 and (crtTotalWick / crtTotalSize) <= crtMaxWickInput
 bool crtShouldCheck = crtBigOnlyInput ? crtIsLarge : true
 
 barcolor(crtBigOnlyInput and crtIsLarge ? (close > open ? color.green : color.red) : na)
@@ -662,8 +662,8 @@ f_htfCisdSig() =>
 bool htfBarTurned = ta.change(time(htfCisdTfInput)) != 0
 bool htfCisdClosed = htfBarTurned and nz(hSigRaw[1], 0) != 0 and not na(hLvlRaw[1])
 string htfCisdName = htfCisdTfInput == "60" ? "1H" : htfCisdTfInput == "240" ? "4H" : htfCisdTfInput == "D" ? "1D" : htfCisdTfInput == "W" ? "1W" : htfCisdTfInput
-var line[] htfCisdLines = array.new_line()
-var label[] htfCisdLabels = array.new_label()
+var array<line> htfCisdLines = array.new_line()
+var array<label> htfCisdLabels = array.new_label()
 var int htfCisdState = 0
 int htfCisdSign = nz(hSigRaw[1], 0)
 bool htfCisdFirst = htfCisdClosed and htfCisdSign != htfCisdState
@@ -684,7 +684,7 @@ if showHtfCisdInput and isAllowedDay and htfCisdClosed and timeframe.in_seconds(
         label.delete(array.shift(htfCisdLabels))
 
 // --- CISD text, rebuilt on the last bar ---
-var label[] cisdTextLabels = array.new_label()
+var array<label> cisdTextLabels = array.new_label()
 if barstate.islast
     while array.size(cisdTextLabels) > 0
         label.delete(array.pop(cisdTextLabels))

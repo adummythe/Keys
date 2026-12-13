@@ -219,8 +219,8 @@ f_process_htf(
     var int lastHighEvent = na
     var int lastLowEvent = na
 
-    var line[] confirmedLines = array.new_line()
-    var label[] confirmedLabels = array.new_label()
+    var array<line> confirmedLines = array.new_line()
+    var array<label> confirmedLabels = array.new_label()
 
     var line liveBear1 = na
     var line liveBull1 = na
