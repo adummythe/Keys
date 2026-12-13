@@ -409,7 +409,7 @@ f_obHtf() =>
     [dir, zTop, zBot, zT]
 
 string obTfEff = obTfInput == "" ? timeframe.period : obTfInput
-bool obHtfMode = obTfInput != "" and timeframe.in_seconds(obTfInput) > timeframe.in_seconds(timeframe.period)
+bool obHtfMode = timeframe.in_seconds(obTfEff) > timeframe.in_seconds(timeframe.period)
 [obhDir, obhTop, obhBot, obhT] = request.security(syminfo.tickerid, obTfEff, f_obHtf(), barmerge.gaps_off, barmerge.lookahead_off)
 bool obhTurn = ta.change(time(obTfEff)) != 0
 
