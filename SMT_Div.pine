@@ -83,7 +83,8 @@ get_divergence(ph, y2, sym_y2, css, live_y, live_sym, tkr)=>
 //-----------------------------------------------------------------------------}
 //Main variables
 //-----------------------------------------------------------------------------{
-var phN = 0, var plN = 0
+var phN = 0
+var plN = 0
 var ph_smt1 = 0.
 var pl_smt1 = 0.
 var ph_smt2 = 0.
@@ -178,15 +179,15 @@ if barstate.isfirst and showDash
  
 if barstate.islast and showDash
     //Symbol 1
-    tb.cell(1, 1, str.format('{0} ({1, number, percent})', ph_smt1, ph_smt1 / phN)
+    tb.cell(1, 1, str.format('{0} ({1, number, percent})', ph_smt1, phN > 0 ? ph_smt1 / phN : 0)
       , text_color = bullDivCss)
-    tb.cell(2, 1, str.format('{0} ({1, number, percent})', pl_smt1, pl_smt1 / plN)
+    tb.cell(2, 1, str.format('{0} ({1, number, percent})', pl_smt1, plN > 0 ? pl_smt1 / plN : 0)
       , text_color = bearDivCss)
     
     //Symbol 2
-    tb.cell(1, 2, str.format('{0} ({1, number, percent})', ph_smt2, ph_smt2 / phN)
+    tb.cell(1, 2, str.format('{0} ({1, number, percent})', ph_smt2, phN > 0 ? ph_smt2 / phN : 0)
       , text_color = bullDivCss)
-    tb.cell(2, 2, str.format('{0} ({1, number, percent})', pl_smt2, pl_smt2 / plN)
+    tb.cell(2, 2, str.format('{0} ({1, number, percent})', pl_smt2, plN > 0 ? pl_smt2 / plN : 0)
       , text_color = bearDivCss)
  
 //-----------------------------------------------------------------------------}

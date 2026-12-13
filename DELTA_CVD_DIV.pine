@@ -1,17 +1,14 @@
-
- //@version=6
+//@version=6
 indicator("Trade Delta + CVD Divergence", overlay=true, max_lines_count=500)
 
 //-----------------------------------------------------------------------------
 // Settings
 //-----------------------------------------------------------------------------
-footprintTicks = input.int(70, "Footprint ticks per row", minval=1, maxval=1000)
 pivot = input.int(3, "Price pivot strength", minval=1, maxval=20)
 maxAge = input.int(60, "Maximum swing age (bars)", minval=5, maxval=500)
 minSwingAtr = input.float(0.25, "Minimum price break (ATR)", minval=0, step=0.05)
 
 keep = input.int(30, "Maximum lines to keep per side", minval=1, maxval=200)
-useFootprint = input.bool(true, "Use trade footprint when available")
 
 showLive = input.bool(true, "Live Divergence Lines", group="Live")
 
@@ -22,15 +19,12 @@ lineWidth = input.int(2, "Line Width", minval=1, maxval=5, group="Style")
 //-----------------------------------------------------------------------------
 // Delta and CVD
 //-----------------------------------------------------------------------------
-fp = request.footprint(footprintTicks, 70)
-fpDelta = na(fp) ? na : fp.delta()
-
-proxy = volume * (
+// Bar-based delta estimate: volume weighted by where the close sits in the bar range.
+// request.footprint / fp.delta() do not exist in Pine v6, so true trade delta is not available.
+delta = volume * (
      2 * (close - low) /
      math.max(high - low, syminfo.mintick) - 1
 )
-
-delta = useFootprint and not na(fpDelta) ? fpDelta : proxy
 cvd = ta.cum(nz(delta))
 
 atr = ta.atr(14)
@@ -56,8 +50,8 @@ var int prevLowBar = na
 //-----------------------------------------------------------------------------
 // Line storage
 //-----------------------------------------------------------------------------
-var line[] bearLines = array.new_line()
-var line[] bullLines = array.new_line()
+var array<line> bearLines = array.new<line>()
+var array<line> bullLines = array.new<line>()
 
 // Live lines
 var line liveBear = na
