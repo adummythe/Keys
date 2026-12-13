@@ -7,7 +7,9 @@ indicator("Trade Delta Level Break", overlay=true, max_lines_count=50)
 lookback = input.int(30, "Lookback (bars)", minval=5, maxval=100)
 tolAtr = input.float(0.5, "Level tolerance (ATR)", minval=0.1, step=0.1)
 brkAtr = input.float(0.25, "Break distance (ATR)", minval=0, step=0.05)
-lvlColor = input.color(color.rgb(242, 54, 69), "Break level", group="Style")
+showUp = input.bool(false, "Show bullish mirror (negative delta, break up)", group="Style")
+lvlColor = input.color(color.rgb(242, 54, 69), "Break down level", group="Style")
+upColor = input.color(color.rgb(8, 153, 129), "Break up level", group="Style")
 
 //-----------------------------------------------------------------------------
 // Delta and ATR
@@ -22,10 +24,13 @@ delta = volume * (
 atr = ta.atr(14)
 
 //-----------------------------------------------------------------------------
-// Buy level: the close price with the most positive summed delta over the lookback
+// Buy level: close price with the most positive summed delta over the lookback
+// Sell level: close price with the most negative summed delta over the lookback
 //-----------------------------------------------------------------------------
 float bestLevel = na
 float bestSum = 0.0
+float sellLevel = na
+float sellSum = 0.0
 
 if bar_index >= lookback
     for j = 0 to lookback - 1
@@ -37,6 +42,9 @@ if bar_index >= lookback
         if s > bestSum
             bestSum := s
             bestLevel := lvl
+        if s < sellSum
+            sellSum := s
+            sellLevel := lvl
 
 //-----------------------------------------------------------------------------
 // Aggressive break down through the buy level
@@ -50,7 +58,19 @@ brk = not na(refLvl) and
      math.sum(delta, 3) < 0
 
 //-----------------------------------------------------------------------------
-// One horizontal line, extended right, removed when price closes back above
+// Aggressive break up through the sell level (off by default)
+//-----------------------------------------------------------------------------
+float refSell = sellLevel[1]
+
+brkUp = showUp and
+     not na(refSell) and
+     close[1] <= refSell and
+     close > refSell + brkAtr * atr and
+     delta > 0 and
+     math.sum(delta, 3) > 0
+
+//-----------------------------------------------------------------------------
+// One horizontal line per side, extended right, removed when price closes back through it
 //-----------------------------------------------------------------------------
 var line brkLine = na
 var float brkPrice = na
@@ -70,6 +90,28 @@ if brk
          xloc=xloc.bar_index,
          extend=extend.right,
          color=lvlColor,
+         width=1,
+         style=line.style_solid
+     )
+
+var line upLine = na
+var float upPrice = na
+
+if not na(upLine) and (not showUp or close < upPrice)
+    line.delete(upLine)
+    upLine := na
+    upPrice := na
+
+if brkUp
+    if not na(upLine)
+        line.delete(upLine)
+    upPrice := refSell
+    upLine := line.new(
+         bar_index - lookback, refSell,
+         bar_index, refSell,
+         xloc=xloc.bar_index,
+         extend=extend.right,
+         color=upColor,
          width=1,
          style=line.style_solid
      )
