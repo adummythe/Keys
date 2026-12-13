@@ -1,0 +1,323 @@
+
+ // This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+//@version=6
+indicator("Sessions (NY time boxes)", "Sessions", overlay=true, max_lines_count=500, max_labels_count=100, max_boxes_count=500)
+
+const string NY_TIMEZONE = "America/New_York"
+
+// --- Inputs ---
+showYesterdayInput = input.bool(true, "Show yesterday", tooltip="On: yesterday's session boxes are drawn as well. Off: today only. Today is always shown.")
+keepInput = input.int(6, "Boxes to keep per session", minval=1, maxval=50, tooltip="Older boxes of each session are deleted once this many are on the chart.")
+fillTransInput = input.int(88, "Box fill transparency", minval=0, maxval=100, tooltip="0 = solid, 100 = outline only.")
+showDevInput = input.bool(true, "Session high / low lines", tooltip="Two dotted lines and high/low labels follow only the active session. They disappear when it ends; the completed session box shows the prior range.")
+showPdInput = input.bool(true, "Previous day high / low lines", group="Previous Day", tooltip="Two lines at yesterday's New York high and low, running across today. Only the latest day is kept.")
+pdColorInput = input.color(color.rgb(0, 0, 0), "Previous day levels", group="Previous Day")
+showPwInput = input.bool(true, "Previous week high / low lines", group="Previous Week", tooltip="Draw horizontal lines at the previous New York week's high and low. No boxes are used; only the latest levels are kept.")
+pwColorInput = input.color(color.rgb(0, 0, 0), "Previous week levels", group="Previous Week")
+
+showAsiaInput = input.bool(true, "Asia", group="Asia", inline="a")
+asiaSessionInput = input.session("2000-0000", "", group="Asia", inline="a", tooltip="New York time.")
+asiaColorInput = input.color(color.rgb(0, 0, 0), "", group="Asia", inline="a")
+
+showLondonInput = input.bool(true, "London", group="London", inline="l")
+londonSessionInput = input.session("0300-1200", "", group="London", inline="l", tooltip="New York time.")
+londonColorInput = input.color(color.rgb(0, 0, 0), "", group="London", inline="l")
+
+showNyInput = input.bool(true, "NY cash", group="New York", inline="n")
+nySessionInput = input.session("0930-1600", "", group="New York", inline="n", tooltip="New York time.")
+nyColorInput = input.color(color.rgb(0, 0, 0), "", group="New York", inline="n")
+
+showOrInput = input.bool(true, "NY opening range", group="Opening Range", inline="o")
+orSessionInput = input.session("0930-1030", "", group="Opening Range", inline="o", tooltip="New York time.")
+orColorInput = input.color(color.rgb(0, 214, 179), "", group="Opening Range", inline="o")
+
+// --- Date filter (weekend-aware yesterday & today in NY time) ---
+int nyDateKey = year(time, NY_TIMEZONE) * 10000 + month(time, NY_TIMEZONE) * 100 + dayofmonth(time, NY_TIMEZONE)
+int nyDow = dayofweek(timenow, NY_TIMEZONE)
+int lookbackDays = nyDow == dayofweek.monday ? 3 : nyDow == dayofweek.sunday ? 2 : nyDow == dayofweek.saturday ? 2 : 1
+int cutoffTime = timenow - (showYesterdayInput ? lookbackDays : 0) * 86400000
+int cutoffDateKey = year(cutoffTime, NY_TIMEZONE) * 10000 + month(cutoffTime, NY_TIMEZONE) * 100 + dayofmonth(cutoffTime, NY_TIMEZONE)
+bool isAllowedDay = nyDateKey >= cutoffDateKey
+bool windowDayOk = isAllowedDay
+
+// --- One tracker per session ---
+type SessBox
+    float hi
+    float lo
+    int startBar
+    int startKey
+    bool on
+    line devHi
+    line devLo
+    label hiLbl
+    label loLbl
+    box activeBox
+    array<box> boxes
+
+// Runs on every bar for one session.
+f_sess(SessBox s, bool inS, bool show, color c, string name) =>
+    if show
+        bool ended = s.on and not inS
+        bool started = inS and not s.on
+
+        // --- Session ended ---
+        if ended
+            // Draw a completed-session box only after the live session has ended.
+            if s.startKey >= cutoffDateKey
+                box bx = box.new(
+                     left=s.startBar,
+                     top=s.hi,
+                     right=bar_index - 1,
+                     bottom=s.lo,
+                     border_color=color.new(c, 30),
+                     border_width=1,
+                     bgcolor=color.new(c, fillTransInput),
+                     text=name,
+                     text_color=color.new(c, 0),
+                     text_halign=text.align_left,
+                     text_valign=text.align_top,
+                     text_size=size.small
+                 )
+
+                array.push(s.boxes, bx)
+                while array.size(s.boxes) > keepInput
+                    box.delete(array.shift(s.boxes))
+
+            s.activeBox := na
+
+            // Remove live high/low lines and labels; completed boxes preserve prior ranges.
+            if not na(s.devHi)
+                line.delete(s.devHi)
+                s.devHi := na
+
+            if not na(s.devLo)
+                line.delete(s.devLo)
+                s.devLo := na
+
+            if not na(s.hiLbl)
+                label.delete(s.hiLbl)
+                s.hiLbl := na
+
+            if not na(s.loLbl)
+                label.delete(s.loLbl)
+                s.loLbl := na
+
+            s.on := false
+
+        // --- Session started ---
+        if started
+            s.on := true
+            s.hi := high
+            s.lo := low
+            s.startBar := bar_index
+            s.startKey := nyDateKey
+
+            // Running high/low markers
+            if showDevInput and nyDateKey >= cutoffDateKey
+                s.devHi := line.new(
+                     bar_index, high,
+                     bar_index, high,
+                     color=color.new(c, 20),
+                     style=line.style_dotted,
+                     width=1
+                 )
+
+                s.devLo := line.new(
+                     bar_index, low,
+                     bar_index, low,
+                     color=color.new(c, 20),
+                     style=line.style_dotted,
+                     width=1
+                 )
+
+                s.hiLbl := label.new(
+                     bar_index, high,
+                     name + " High",
+                     style=label.style_label_left,
+                     color=color.new(c, 100),
+                     textcolor=color.new(c, 0),
+                     size=size.small
+                 )
+
+                s.loLbl := label.new(
+                     bar_index, low,
+                     name + " Low",
+                     style=label.style_label_left,
+                     color=color.new(c, 100),
+                     textcolor=color.new(c, 0),
+                     size=size.small
+                 )
+
+        // --- Session still running ---
+        else if inS and s.on
+            s.hi := math.max(s.hi, high)
+            s.lo := math.min(s.lo, low)
+
+            // Update running high/low lines
+            if not na(s.devHi)
+                line.set_xy1(s.devHi, s.startBar, s.hi)
+                line.set_xy2(s.devHi, bar_index, s.hi)
+
+            if not na(s.devLo)
+                line.set_xy1(s.devLo, s.startBar, s.lo)
+                line.set_xy2(s.devLo, bar_index, s.lo)
+
+            // Update temporary labels
+            if not na(s.hiLbl)
+                label.set_xy(s.hiLbl, bar_index, s.hi)
+                label.set_text(s.hiLbl, name + " High")
+
+            if not na(s.loLbl)
+                label.set_xy(s.loLbl, bar_index, s.lo)
+                label.set_text(s.loLbl, name + " Low")
+
+    true
+
+// --- Session trackers ---
+var SessBox sAsia = SessBox.new(boxes=array.new<box>())
+var SessBox sLondon = SessBox.new(boxes=array.new<box>())
+var SessBox sNy = SessBox.new(boxes=array.new<box>())
+var SessBox sOr = SessBox.new(boxes=array.new<box>())
+
+// --- Session detection ---
+bool inAsia = not na(time(timeframe.period, asiaSessionInput, NY_TIMEZONE))
+bool inLondon = not na(time(timeframe.period, londonSessionInput, NY_TIMEZONE))
+bool inNy = not na(time(timeframe.period, nySessionInput, NY_TIMEZONE))
+bool inOr = not na(time(timeframe.period, orSessionInput, NY_TIMEZONE))
+
+// --- Run session trackers ---
+f_sess(sAsia, inAsia, showAsiaInput, asiaColorInput, "Asia")
+f_sess(sLondon, inLondon, showLondonInput, londonColorInput, "London")
+f_sess(sNy, inNy, showNyInput, nyColorInput, "NY")
+f_sess(sOr, inOr, showOrInput, orColorInput, "NY OR")
+
+// --- Previous day high / low (latest day only) ---
+bool newNyDay = not na(nyDateKey[1]) and nyDateKey != nyDateKey[1]
+
+var float dayHi = na
+var float dayLo = na
+var float pdHi = na
+var float pdLo = na
+var int dayHiBar = na
+var int dayLoBar = na
+var int pdHiBar = na
+var int pdLoBar = na
+
+var line pdHiLine = na
+var line pdLoLine = na
+
+var label pdHiLbl = na
+var label pdLoLbl = na
+
+if na(dayHi)
+    dayHi := high
+    dayLo := low
+    dayHiBar := bar_index
+    dayLoBar := bar_index
+
+else if newNyDay
+    pdHi := dayHi
+    pdLo := dayLo
+    pdHiBar := dayHiBar
+    pdLoBar := dayLoBar
+
+    dayHi := high
+    dayLo := low
+    dayHiBar := bar_index
+    dayLoBar := bar_index
+
+    if showPdInput and not na(pdHi)
+        if not na(pdHiLine)
+            line.delete(pdHiLine)
+            line.delete(pdLoLine)
+            label.delete(pdHiLbl)
+            label.delete(pdLoLbl)
+
+        pdHiLine := line.new(
+             pdHiBar, pdHi,
+             bar_index, pdHi,
+             color=pdColorInput,
+             width=1
+         )
+
+        pdLoLine := line.new(
+             pdLoBar, pdLo,
+             bar_index, pdLo,
+             color=pdColorInput,
+             width=1
+         )
+
+        pdHiLbl := label.new(
+             bar_index, pdHi, "PDH",
+             style=label.style_label_down,
+             color=color.new(pdColorInput, 100),
+             textcolor=pdColorInput,
+             size=size.small
+         )
+
+        pdLoLbl := label.new(
+             bar_index, pdLo, "PDL",
+             style=label.style_label_up,
+             color=color.new(pdColorInput, 100),
+             textcolor=pdColorInput,
+             size=size.small
+         )
+
+else
+    if high > dayHi
+        dayHi := high
+        dayHiBar := bar_index
+    if low < dayLo
+        dayLo := low
+        dayLoBar := bar_index
+
+// --- Extend previous day levels ---
+if showPdInput and not na(pdHiLine)
+    line.set_x2(pdHiLine, bar_index)
+    line.set_x2(pdLoLine, bar_index)
+
+// --- Previous week high / low (latest week only) ---
+int nyWeekTime = time("W", "0000-2359", NY_TIMEZONE)
+bool newNyWeek = not na(nyWeekTime[1]) and nyWeekTime != nyWeekTime[1]
+
+var float weekHi = na
+var float weekLo = na
+var float pwHi = na
+var float pwLo = na
+
+var line pwHiLine = na
+var line pwLoLine = na
+var label pwHiLbl = na
+var label pwLoLbl = na
+
+if na(weekHi)
+    weekHi := high
+    weekLo := low
+else if newNyWeek
+    pwHi := weekHi
+    pwLo := weekLo
+
+    weekHi := high
+    weekLo := low
+
+    if showPwInput and not na(pwHi)
+        if not na(pwHiLine)
+            line.delete(pwHiLine)
+            line.delete(pwLoLine)
+            label.delete(pwHiLbl)
+            label.delete(pwLoLbl)
+
+        pwHiLine := line.new(bar_index, pwHi, bar_index, pwHi, color=pwColorInput, width=1)
+        pwLoLine := line.new(bar_index, pwLo, bar_index, pwLo, color=pwColorInput, width=1)
+
+        pwHiLbl := label.new(bar_index, pwHi, "PWH " + str.tostring(pwHi, format.mintick), style=label.style_label_down, color=color.new(pwColorInput, 100), textcolor=pwColorInput, size=size.small)
+        pwLoLbl := label.new(bar_index, pwLo, "PWL " + str.tostring(pwLo, format.mintick), style=label.style_label_up, color=color.new(pwColorInput, 100), textcolor=pwColorInput, size=size.small)
+else
+    weekHi := math.max(weekHi, high)
+    weekLo := math.min(weekLo, low)
+
+if showPwInput and not na(pwHiLine)
+    line.set_x2(pwHiLine, bar_index)
+    line.set_x2(pwLoLine, bar_index)
+    label.set_x(pwHiLbl, bar_index)
+    label.set_x(pwLoLbl, bar_index)
