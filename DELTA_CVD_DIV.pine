@@ -1,23 +1,16 @@
 //@version=6
-indicator("Trade Delta + CVD Divergence", overlay=true, max_lines_count=500)
+indicator("Trade Delta Level Break", overlay=true, max_lines_count=50)
 
 //-----------------------------------------------------------------------------
 // Settings
 //-----------------------------------------------------------------------------
-pivot = input.int(3, "Price pivot strength", minval=1, maxval=20)
-maxAge = input.int(60, "Maximum swing age (bars)", minval=5, maxval=500)
-minSwingAtr = input.float(0.25, "Minimum price break (ATR)", minval=0, step=0.05)
-
-keep = input.int(30, "Maximum lines to keep per side", minval=1, maxval=200)
-
-showLive = input.bool(true, "Live Divergence Lines", group="Live")
-
-bullColor = input.color(color.rgb(8, 153, 129), "Bullish Divergence", group="Style")
-bearColor = input.color(color.rgb(242, 54, 69), "Bearish Divergence", group="Style")
-lineWidth = input.int(2, "Line Width", minval=1, maxval=5, group="Style")
+lookback = input.int(30, "Lookback (bars)", minval=5, maxval=100)
+tolAtr = input.float(0.5, "Level tolerance (ATR)", minval=0.1, step=0.1)
+brkAtr = input.float(0.25, "Break distance (ATR)", minval=0, step=0.05)
+lvlColor = input.color(color.rgb(242, 54, 69), "Break level", group="Style")
 
 //-----------------------------------------------------------------------------
-// Delta and CVD
+// Delta and ATR
 //-----------------------------------------------------------------------------
 // Bar-based delta estimate: volume weighted by where the close sits in the bar range.
 // request.footprint / fp.delta() do not exist in Pine v6, so true trade delta is not available.
@@ -25,160 +18,58 @@ delta = volume * (
      2 * (close - low) /
      math.max(high - low, syminfo.mintick) - 1
 )
-cvd = ta.cum(nz(delta))
 
 atr = ta.atr(14)
 
 //-----------------------------------------------------------------------------
-// Price pivots
+// Buy level: the close price with the most positive summed delta over the lookback
 //-----------------------------------------------------------------------------
-ph = ta.pivothigh(high, pivot, pivot)
-pl = ta.pivotlow(low, pivot, pivot)
+float bestLevel = na
+float bestSum = 0.0
 
-//-----------------------------------------------------------------------------
-// Previous swing highs
-//-----------------------------------------------------------------------------
-var float prevHigh = na
-var float prevHighCvd = na
-var int prevHighBar = na
-
-// Previous swing lows
-var float prevLow = na
-var float prevLowCvd = na
-var int prevLowBar = na
-
-//-----------------------------------------------------------------------------
-// Line storage
-//-----------------------------------------------------------------------------
-var array<line> bearLines = array.new<line>()
-var array<line> bullLines = array.new<line>()
-
-// Live lines
-var line liveBear = na
-var line liveBull = na
+if bar_index >= lookback
+    for j = 0 to lookback - 1
+        float lvl = close[j]
+        float s = 0.0
+        for k = 0 to lookback - 1
+            if math.abs(close[k] - lvl) <= tolAtr * atr
+                s += delta[k]
+        if s > bestSum
+            bestSum := s
+            bestLevel := lvl
 
 //-----------------------------------------------------------------------------
-// Confirmed bearish divergence
+// Aggressive break down through the buy level
 //-----------------------------------------------------------------------------
-if not na(ph)
-    currentHigh = ph
-    currentHighCvd = cvd[pivot]
-    currentHighBar = bar_index - pivot
+float refLvl = bestLevel[1]
 
-    validPrevious = not na(prevHigh) and
-         not na(prevHighCvd) and
-         not na(prevHighBar)
-
-    validAge = validPrevious and
-         currentHighBar - prevHighBar <= maxAge
-
-    bearish = validAge and
-         currentHigh > prevHigh + minSwingAtr * atr[pivot] and
-         currentHighCvd < prevHighCvd
-
-    if bearish
-        newBear = line.new(
-             prevHighBar, prevHigh,
-             currentHighBar, currentHigh,
-             xloc=xloc.bar_index,
-             color=bearColor,
-             width=lineWidth,
-             style=line.style_solid
-         )
-
-        array.push(bearLines, newBear)
-
-        if array.size(bearLines) > keep
-            line.delete(array.shift(bearLines))
-
-    prevHigh := currentHigh
-    prevHighCvd := currentHighCvd
-    prevHighBar := currentHighBar
+brk = not na(refLvl) and
+     close[1] >= refLvl and
+     close < refLvl - brkAtr * atr and
+     delta < 0 and
+     math.sum(delta, 3) < 0
 
 //-----------------------------------------------------------------------------
-// Confirmed bullish divergence
+// One horizontal line, extended right, removed when price closes back above
 //-----------------------------------------------------------------------------
-if not na(pl)
-    currentLow = pl
-    currentLowCvd = cvd[pivot]
-    currentLowBar = bar_index - pivot
+var line brkLine = na
+var float brkPrice = na
 
-    validPrevious = not na(prevLow) and
-         not na(prevLowCvd) and
-         not na(prevLowBar)
+if not na(brkLine) and close > brkPrice
+    line.delete(brkLine)
+    brkLine := na
+    brkPrice := na
 
-    validAge = validPrevious and
-         currentLowBar - prevLowBar <= maxAge
-
-    bullish = validAge and
-         currentLow < prevLow - minSwingAtr * atr[pivot] and
-         currentLowCvd > prevLowCvd
-
-    if bullish
-        newBull = line.new(
-             prevLowBar, prevLow,
-             currentLowBar, currentLow,
-             xloc=xloc.bar_index,
-             color=bullColor,
-             width=lineWidth,
-             style=line.style_solid
-         )
-
-        array.push(bullLines, newBull)
-
-        if array.size(bullLines) > keep
-            line.delete(array.shift(bullLines))
-
-    prevLow := currentLow
-    prevLowCvd := currentLowCvd
-    prevLowBar := currentLowBar
-
-//-----------------------------------------------------------------------------
-// Live divergence
-//-----------------------------------------------------------------------------
-if barstate.islast
-    // Remove previous live lines
-    if not na(liveBear)
-        line.delete(liveBear)
-        liveBear := na
-
-    if not na(liveBull)
-        line.delete(liveBull)
-        liveBull := na
-
-    if showLive
-        // Live bearish divergence
-        liveBearCondition = not na(prevHigh) and
-             not na(prevHighCvd) and
-             not na(prevHighBar) and
-             bar_index - prevHighBar <= maxAge and
-             high > prevHigh + minSwingAtr * atr and
-             cvd < prevHighCvd
-
-        if liveBearCondition
-            liveBear := line.new(
-                 prevHighBar, prevHigh,
-                 bar_index, high,
-                 xloc=xloc.bar_index,
-                 color=bearColor,
-                 width=lineWidth,
-                 style=line.style_dashed
-             )
-
-        // Live bullish divergence
-        liveBullCondition = not na(prevLow) and
-             not na(prevLowCvd) and
-             not na(prevLowBar) and
-             bar_index - prevLowBar <= maxAge and
-             low < prevLow - minSwingAtr * atr and
-             cvd > prevLowCvd
-
-        if liveBullCondition
-            liveBull := line.new(
-                 prevLowBar, prevLow,
-                 bar_index, low,
-                 xloc=xloc.bar_index,
-                 color=bullColor,
-                 width=lineWidth,
-                 style=line.style_dashed
-             )
+if brk
+    if not na(brkLine)
+        line.delete(brkLine)
+    brkPrice := refLvl
+    brkLine := line.new(
+         bar_index - lookback, refLvl,
+         bar_index, refLvl,
+         xloc=xloc.bar_index,
+         extend=extend.right,
+         color=lvlColor,
+         width=1,
+         style=line.style_solid
+     )
