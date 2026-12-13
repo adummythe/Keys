@@ -1,0 +1,712 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/ MPL-2.0
+//@version=6
+indicator("CISD + Order Blocks + CRT", "CISD OB CRT", overlay=true, max_lines_count=500, max_labels_count=500, max_boxes_count=500)
+
+// --- Constants ---
+const string NY_TIMEZONE = "America/New_York"
+
+showYesterdayInput = input.bool(true, "Show yesterday", tooltip="On: yesterday's signals, levels and session windows are drawn as well. Off: today only. Today is always shown.")
+atrLengthInput = input.int(14, "ATR length", minval=2, maxval=200, group="Exhaustion & Absorption", tooltip="Bars used to normalize candle range for exhaustion cues.")
+pivotStrengthInput = input.int(3, "Swing pivot strength", minval=1, maxval=20, tooltip="Bars required on each side to confirm a prior swing high or low.")
+bearColorInput = input.color(color.rgb(242, 54, 69), "Bearish projection color", group="Style", tooltip="Color for levels projected down after a high sweep reverses.")
+bullColorInput = input.color(color.rgb(8, 153, 129), "Bullish projection color", group="Style", tooltip="Color for levels projected up after a low sweep reverses.")
+markerColorInput = input.color(color.black, "OB / CISD marker color", group="Order Block", tooltip="Color used for order-block and CISD lines and text.")
+cisdModeInput = input.string("Label", "CISD", options=["Off", "Label"], group="CISD", tooltip="Off hides it. Label shows it.")
+bool showCisd = cisdModeInput != "Off"
+cisdMinRunInput = input.int(2, "CISD min run (candles)", minval=1, maxval=20, group="CISD", tooltip="Consecutive same-direction candles the run must contain before a break counts.")
+cisdOneBarInput = input.bool(true, "Also mark 1-candle delivery", group="CISD", tooltip="A single displacement candle before the break also counts, tagged CISD 1 so it never mixes with the 2+ delivery.")
+cisdOneBarMinAtrInput = input.float(0.5, "1-candle delivery min range (x ATR)", minval=0.0, maxval=3.0, step=0.1, group="CISD", tooltip="The single candle must be at least this big to count as delivery. Small pullback candles are ignored.")
+cisdBufferAtrInput = input.float(0.10, "CISD break buffer (x ATR)", minval=0.0, maxval=1.0, step=0.05, group="CISD", tooltip="How far past the run open price must close for the break to count.")
+cisdKeepBarsInput = input.int(12, "CISD line length (bars right)", minval=1, maxval=200, group="CISD", tooltip="How far right of the break the CISD line and its label are drawn.")
+cisdValidBarsInput = input.int(12, "CISD counts for entries (bars)", minval=1, maxval=100, group="CISD", tooltip="How long a printed CISD stays valid for a Require-CISD entry. Previously this reused the SMT window of 3 bars, which is why entries rarely lined up.")
+cisdMaxLinesInput = input.int(20, "Keep last N CISD lines", minval=1, maxval=40, group="CISD", tooltip="Older CISD lines and labels are deleted once this many are on the chart.")
+cisdRangeAtrInput = input.float(0.0, "Skip if 20-bar range under (x ATR)", minval=0.0, maxval=10.0, step=0.1, group="CISD", tooltip="Consolidation filter. 0 = off, CISD always prints. Raise it to suppress CISD while the last 20 bars are tight.")
+dispAtrMultInput = input.float(1.2, "Displacement body (x ATR)", minval=0.3, maxval=5.0, step=0.1, group="Sweep Confluence")
+protClearAtrInput = input.float(0.25, "Break distance beyond zone / line (ATR)", minval=0.0, maxval=3.0, step=0.05, group="Order Block", tooltip="How far past a zone a candle must CLOSE for it to count as broken (OB flip / removal).")
+
+// --- Date filter (weekend-aware yesterday & today in NY time) ---
+int nyDateKey = year(time, NY_TIMEZONE) * 10000 + month(time, NY_TIMEZONE) * 100 + dayofmonth(time, NY_TIMEZONE)
+int nyDow = dayofweek(timenow, NY_TIMEZONE)
+int lookbackDays = nyDow == dayofweek.monday ? 3 : nyDow == dayofweek.sunday ? 2 : nyDow == dayofweek.saturday ? 2 : 1
+int cutoffTime = timenow - (showYesterdayInput ? lookbackDays : 0) * 86400000
+int cutoffDateKey = year(cutoffTime, NY_TIMEZONE) * 10000 + month(cutoffTime, NY_TIMEZONE) * 100 + dayofmonth(cutoffTime, NY_TIMEZONE)
+bool isAllowedDay = nyDateKey >= cutoffDateKey
+bool windowDayOk = isAllowedDay
+
+bool newNyDay = not na(nyDateKey[1]) and nyDateKey != nyDateKey[1]
+
+float atrValue = ta.atr(atrLengthInput)
+bool bullFvgRaw = low > high[2]
+bool bearFvgRaw = high < low[2]
+float pClearPad = nz(atrValue, syminfo.mintick * 40) * protClearAtrInput
+
+// --- Swing references ---
+float confirmedPivotHigh = ta.pivothigh(high, pivotStrengthInput, pivotStrengthInput)
+float confirmedPivotLow = ta.pivotlow(low, pivotStrengthInput, pivotStrengthInput)
+var float lastSwingHigh = na
+var int lastSwingHighBar = na
+var float lastSwingLow = na
+var int lastSwingLowBar = na
+
+// --- CISD: change in state of delivery, suppressed inside consolidation ---
+cisdPullbackInput = input.int(1, "CISD pullback tolerance (candles)", minval=0, maxval=5, group="CISD", tooltip="How many opposite candles may interrupt a delivery run without ending it. The level stays at the open of the FIRST candle of the run. 0 = old behaviour (any opposite candle ends the run).")
+float cisdRangeHi = ta.highest(high, 20)
+float cisdRangeLo = ta.lowest(low, 20)
+float cisdAtrRef = nz(atrValue, syminfo.mintick * 20)
+bool cisdConsolidating = (cisdRangeHi - cisdRangeLo) < cisdRangeAtrInput * cisdAtrRef
+float cisdBuffer = cisdBufferAtrInput * cisdAtrRef
+// down-delivery series (its level is broken by a BULLISH CISD)
+var float cisdBearLevel = na
+var int cisdBearCount = 0
+var int cisdBearGap = 0
+var int cisdBearLastBar = na
+var int cisdBearOrigin = na
+var float cisdBearRange = 0.0
+// up-delivery series (its level is broken by a BEARISH CISD)
+var float cisdBullLevel = na
+var int cisdBullCount = 0
+var int cisdBullGap = 0
+var int cisdBullLastBar = na
+var int cisdBullOrigin = na
+var float cisdBullRange = 0.0
+var float bullCisdLevel = na
+var float bearCisdLevel = na
+var int bullCisdOrigin = na
+var int bearCisdOrigin = na
+bool bullCisd = false
+bool bearCisd = false
+bool bullCisdWeak = false
+bool bearCisdWeak = false
+if barstate.isconfirmed
+    // update the down series
+    if close < open
+        if na(cisdBearLevel) or cisdBearGap > cisdPullbackInput
+            cisdBearLevel := open
+            cisdBearCount := 0
+            cisdBearOrigin := bar_index
+            cisdBearRange := high - low
+        cisdBearCount := cisdBearCount + 1
+        cisdBearLastBar := bar_index
+        cisdBearGap := 0
+    else
+        cisdBearGap := cisdBearGap + 1
+    // update the up series
+    if close > open
+        if na(cisdBullLevel) or cisdBullGap > cisdPullbackInput
+            cisdBullLevel := open
+            cisdBullCount := 0
+            cisdBullOrigin := bar_index
+            cisdBullRange := high - low
+        cisdBullCount := cisdBullCount + 1
+        cisdBullLastBar := bar_index
+        cisdBullGap := 0
+    else
+        cisdBullGap := cisdBullGap + 1
+    bool bearSeriesLive = not na(cisdBearLevel) and bar_index - cisdBearLastBar <= cisdValidBarsInput
+    bool bullSeriesLive = not na(cisdBullLevel) and bar_index - cisdBullLastBar <= cisdValidBarsInput
+    // bullish CISD: close through the open of the first candle of the down series
+    if bearSeriesLive and close > cisdBearLevel + cisdBuffer
+        bullCisd := cisdBearCount >= cisdMinRunInput
+        bullCisdWeak := cisdOneBarInput and cisdBearCount == 1 and cisdBearRange >= cisdOneBarMinAtrInput * cisdAtrRef
+        bullCisdLevel := cisdBearLevel
+        bullCisdOrigin := cisdBearOrigin
+        cisdBearLevel := na
+        cisdBearCount := 0
+    else if not na(cisdBearLevel) and not bearSeriesLive
+        cisdBearLevel := na
+        cisdBearCount := 0
+    // bearish CISD: close through the open of the first candle of the up series
+    if bullSeriesLive and close < cisdBullLevel - cisdBuffer
+        bearCisd := cisdBullCount >= cisdMinRunInput
+        bearCisdWeak := cisdOneBarInput and cisdBullCount == 1 and cisdBullRange >= cisdOneBarMinAtrInput * cisdAtrRef
+        bearCisdLevel := cisdBullLevel
+        bearCisdOrigin := cisdBullOrigin
+        cisdBullLevel := na
+        cisdBullCount := 0
+    else if not na(cisdBullLevel) and not bullSeriesLive
+        cisdBullLevel := na
+        cisdBullCount := 0
+bullCisd := bullCisd and not cisdConsolidating
+bearCisd := bearCisd and not cisdConsolidating
+bullCisdWeak := bullCisdWeak and not cisdConsolidating
+bearCisdWeak := bearCisdWeak and not cisdConsolidating
+bool bullCisdRecent = ta.barssince(bullCisd or bullCisdWeak) < cisdValidBarsInput
+bool bearCisdRecent = ta.barssince(bearCisd or bearCisdWeak) < cisdValidBarsInput
+var line[] cisdLines = array.new_line()
+var float[] cisdLvls = array.new_float()
+var bool[] cisdIsBull = array.new_bool()
+var bool[] cisdIsWeak = array.new_bool()
+var int[] cisdBars = array.new_int()
+var bool[] cisdHasText = array.new_bool()
+cisdAlternateInput = input.bool(true, "CISD: text on first of each direction only", group="CISD", tooltip="On: the first CISD after a change of direction prints its line AND its text. Further CISDs in the same direction still draw their line, but without text, until a CISD in the opposite direction happens (then that one gets the text). Off: every CISD gets text. Only affects what is drawn, not the Require-CISD entry filter.")
+var int cisdState = 0
+bool cisdBullAny = bullCisd or bullCisdWeak
+bool cisdBearAny = bearCisd or bearCisdWeak
+bool cisdBullFirst = cisdBullAny and cisdState != 1
+bool cisdBearFirst = cisdBearAny and cisdState != -1
+if cisdBullAny
+    cisdState := 1
+else if cisdBearAny
+    cisdState := -1
+if showCisd and (cisdBullAny or cisdBearAny)
+    bool cisdIsBullNow = cisdBullAny
+    float cisdLvl = cisdIsBullNow ? bullCisdLevel : bearCisdLevel
+    int cisdOriginBar = nz(cisdIsBullNow ? bullCisdOrigin : bearCisdOrigin, bar_index)
+    color cisdCol = markerColorInput
+    // line starts at the ORIGIN candle of the run and runs past the break
+    line cisdLn = line.new(cisdOriginBar, cisdLvl, bar_index + cisdKeepBarsInput, cisdLvl, xloc=xloc.bar_index, color=cisdCol, width=1, style=line.style_solid)
+    array.push(cisdLines, cisdLn)
+    array.push(cisdLvls, cisdLvl)
+    array.push(cisdIsBull, cisdIsBullNow)
+    array.push(cisdIsWeak, cisdIsBullNow ? (bullCisdWeak and not bullCisd) : (bearCisdWeak and not bearCisd))
+    array.push(cisdBars, bar_index)
+    array.push(cisdHasText, not cisdAlternateInput or (cisdIsBullNow ? cisdBullFirst : cisdBearFirst))
+    while array.size(cisdLines) > cisdMaxLinesInput
+        line.delete(array.shift(cisdLines))
+        array.shift(cisdLvls)
+        array.shift(cisdIsBull)
+        array.shift(cisdIsWeak)
+        array.shift(cisdBars)
+        array.shift(cisdHasText)
+if barstate.isconfirmed and array.size(cisdLines) > 0
+    int ci = 0
+    while ci < array.size(cisdLines)
+        bool cisdBroken = array.get(cisdIsBull, ci) ? close < array.get(cisdLvls, ci) - cisdBuffer : close > array.get(cisdLvls, ci) + cisdBuffer
+        if cisdBroken
+            line.delete(array.get(cisdLines, ci))
+            array.remove(cisdLines, ci)
+            array.remove(cisdLvls, ci)
+            array.remove(cisdIsBull, ci)
+            array.remove(cisdIsWeak, ci)
+            array.remove(cisdBars, ci)
+            array.remove(cisdHasText, ci)
+        else
+            ci := ci + 1
+
+// --- Order block: the last opposite candle before a displacement leg that breaks structure or leaves an FVG ---
+// Works on the chart timeframe or on any higher timeframe. A zone that is closed through on the far side FLIPS into a breaker,
+// and any zone (OB or breaker) is removed once candle BODIES have covered it N separate times.
+showObInput = input.bool(true, "Mark order blocks", group="Order Block", tooltip="Bull OB = the last down candle before an up displacement that breaks the last swing high or leaves a bullish FVG. Bear OB = the mirror. Drawn as a zone with a 50% line.")
+obTfInput = input.timeframe("", "OB timeframe (blank = chart)", group="Order Block", tooltip="Detect order blocks on this timeframe instead of the chart's, e.g. 60 or 240, and draw them on any lower chart. Blank (or a timeframe that is not higher than the chart) = the chart's own timeframe.")
+obHtfPivotInput = input.int(2, "HTF OB swing strength", minval=1, maxval=10, group="Order Block", tooltip="Candles needed on each side of a swing high / low when order blocks are detected on a higher timeframe (used for the structure break).")
+obLookbackInput = input.int(5, "Max bars back to the OB candle", minval=1, maxval=30, group="Order Block")
+obMaxLabelsInput = input.int(20, "Max OB markers per NY day", minval=1, maxval=100, group="Order Block")
+obRequireConfirmInput = input.bool(true, "Require structure break or FVG", group="Order Block", tooltip="On: the displacement must close above the OB candle high AND either break the last confirmed swing (immediate) or leave an FVG (confirmed one bar later). Off: a big-body candle that closes beyond the OB candle is enough.")
+obZoneInput = input.string("Full range", "OB zone", options=["Full range", "Body"], group="Order Block", tooltip="Full range = high to low of the OB candle. Body = open to close only.")
+obMaxActiveInput = input.int(3, "Max active zones per side", minval=1, maxval=20, group="Order Block", tooltip="Oldest zone on that side (OBs and breakers together) is removed when this many are already on the chart.")
+showBreakersInput = input.bool(true, "Flip broken OBs into breakers", group="Order Block", tooltip="When a candle CLOSES through the far side of an OB, the zone flips role and becomes a dashed breaker (a broken bull OB becomes resistance, a broken bear OB becomes support). Off: broken OBs are simply removed.")
+obMaxCoversInput = input.int(3, "Remove after N body covers (0 = off)", minval=0, maxval=20, group="Order Block", tooltip="Each separate time a candle BODY overlaps the zone counts as one cover (wicks alone do not, and several candles in a row count once). When the count reaches N the zone is removed. Applies to OBs and breakers.")
+
+var int lastDnBar = na
+var int lastDnTime = na
+var float lastDnHigh = na
+var float lastDnLow = na
+var float lastDnOpen = na
+var float lastDnClose = na
+var int lastUpBar = na
+var int lastUpTime = na
+var float lastUpHigh = na
+var float lastUpLow = na
+var float lastUpOpen = na
+var float lastUpClose = na
+if close < open
+    lastDnBar := bar_index
+    lastDnTime := time
+    lastDnHigh := high
+    lastDnLow := low
+    lastDnOpen := open
+    lastDnClose := close
+if close > open
+    lastUpBar := bar_index
+    lastUpTime := time
+    lastUpHigh := high
+    lastUpLow := low
+    lastUpOpen := open
+    lastUpClose := close
+
+var box[] obBoxes = array.new_box()
+var line[] obMids = array.new_line()
+var label[] obLbls = array.new_label()
+var float[] obTops = array.new_float()
+var float[] obBots = array.new_float()
+var bool[] obIsBullArr = array.new_bool()
+var int[] obKind = array.new_int()
+var int[] obTouch = array.new_int()
+var bool[] obWasIn = array.new_bool()
+var int lastObBullUsed = na
+var int lastObBearUsed = na
+var int obMarkCountBull = 0
+var int obMarkCountBear = 0
+if newNyDay
+    obMarkCountBull := 0
+    obMarkCountBear := 0
+
+f_obRemove(int idx) =>
+    box.delete(array.get(obBoxes, idx))
+    line.delete(array.get(obMids, idx))
+    label.delete(array.get(obLbls, idx))
+    array.remove(obBoxes, idx)
+    array.remove(obMids, idx)
+    array.remove(obLbls, idx)
+    array.remove(obTops, idx)
+    array.remove(obBots, idx)
+    array.remove(obIsBullArr, idx)
+    array.remove(obKind, idx)
+    array.remove(obTouch, idx)
+    array.remove(obWasIn, idx)
+
+f_obAdd(bool isBull, int leftT, float zTop, float zBot) =>
+    float mid = (zTop + zBot) / 2.0
+    int rightT = time + 15 * timeframe.in_seconds(timeframe.period) * 1000
+    box bx = box.new(leftT, zTop, rightT, zBot, xloc=xloc.bar_time, extend=extend.right, border_color=markerColorInput, border_width=1, bgcolor=color.new(markerColorInput, 88))
+    line ml = line.new(leftT, mid, rightT, mid, xloc=xloc.bar_time, extend=extend.right, color=color.new(markerColorInput, 30), style=line.style_dotted, width=1)
+    label lb = label.new(rightT, mid, "OB", xloc=xloc.bar_time, style=label.style_label_left, color=color.new(markerColorInput, 100), textcolor=markerColorInput, size=size.small)
+    array.push(obBoxes, bx)
+    array.push(obMids, ml)
+    array.push(obLbls, lb)
+    array.push(obTops, zTop)
+    array.push(obBots, zBot)
+    array.push(obIsBullArr, isBull)
+    array.push(obKind, 0)
+    array.push(obTouch, 0)
+    array.push(obWasIn, false)
+
+// a broken OB flips role and becomes a breaker (dashed, in the colour of its NEW role)
+f_obFlip(int idx) =>
+    bool nowBull = not array.get(obIsBullArr, idx)
+    color c = nowBull ? bullColorInput : bearColorInput
+    array.set(obIsBullArr, idx, nowBull)
+    array.set(obKind, idx, 1)
+    array.set(obTouch, idx, 0)
+    array.set(obWasIn, idx, false)
+    box.set_border_color(array.get(obBoxes, idx), c)
+    box.set_bgcolor(array.get(obBoxes, idx), color.new(c, 88))
+    box.set_border_style(array.get(obBoxes, idx), line.style_dashed)
+    line.set_color(array.get(obMids, idx), color.new(c, 30))
+    label.set_text(array.get(obLbls, idx), "Breaker")
+    label.set_textcolor(array.get(obLbls, idx), c)
+    true
+
+f_obTrim(bool isBull) =>
+    int n = array.size(obBoxes)
+    int cnt = 0
+    int removeIdx = -1
+    if n > 0
+        for i = 0 to n - 1
+            if array.get(obIsBullArr, i) == isBull
+                cnt := cnt + 1
+                if removeIdx < 0
+                    removeIdx := i
+    if cnt > obMaxActiveInput and removeIdx >= 0
+        f_obRemove(removeIdx)
+
+float obDispMin = dispAtrMultInput * nz(atrValue, syminfo.mintick * 20)
+
+// zone upkeep on every closed candle: flip / remove when closed through, count body covers
+if barstate.isconfirmed and array.size(obBoxes) > 0
+    float obBodyTop = math.max(open, close)
+    float obBodyBot = math.min(open, close)
+    int oi = array.size(obBoxes) - 1
+    while oi >= 0
+        bool oBull = array.get(obIsBullArr, oi)
+        int oKind = array.get(obKind, oi)
+        float oTop = array.get(obTops, oi)
+        float oBot = array.get(obBots, oi)
+        bool oBroken = oBull ? close < oBot - pClearPad : close > oTop + pClearPad
+        if oBroken
+            if oKind == 0 and showBreakersInput
+                f_obFlip(oi)
+            else
+                f_obRemove(oi)
+        else if obMaxCoversInput > 0
+            bool oInZone = obBodyTop > oBot and obBodyBot < oTop
+            bool oWasIn = array.get(obWasIn, oi)
+            if oInZone and not oWasIn
+                int oCovers = array.get(obTouch, oi) + 1
+                array.set(obTouch, oi, oCovers)
+                if oCovers >= obMaxCoversInput
+                    f_obRemove(oi)
+                else
+                    array.set(obWasIn, oi, true)
+            else
+                array.set(obWasIn, oi, oInZone)
+        oi := oi - 1
+
+// ---- detection on a higher timeframe: the same rules, run on the HTF series, signalled when the HTF candle has closed ----
+f_obHtf() =>
+    float atrH = nz(ta.atr(atrLengthInput), syminfo.mintick * 20)
+    float pvH = ta.pivothigh(high, obHtfPivotInput, obHtfPivotInput)
+    float pvL = ta.pivotlow(low, obHtfPivotInput, obHtfPivotInput)
+    var float swH = na
+    var float swL = na
+    var int dBar = na
+    var int dT = na
+    var float dHi = na
+    var float dLo = na
+    var float dOp = na
+    var float dCl = na
+    var int uBar = na
+    var int uT = na
+    var float uHi = na
+    var float uLo = na
+    var float uOp = na
+    var float uCl = na
+    var int usedBull = na
+    var int usedBear = na
+    if close < open
+        dBar := bar_index
+        dT := time
+        dHi := high
+        dLo := low
+        dOp := open
+        dCl := close
+    if close > open
+        uBar := bar_index
+        uT := time
+        uHi := high
+        uLo := low
+        uOp := open
+        uCl := close
+    float dMin = dispAtrMultInput * atrH
+    bool dispUp = close > open and (close - open) >= dMin
+    bool dispDn = close < open and (open - close) >= dMin
+    bool dispUpPrev = close[1] > open[1] and (close[1] - open[1]) >= dMin
+    bool dispDnPrev = close[1] < open[1] and (open[1] - close[1]) >= dMin
+    bool aBull = dispUp and not na(dBar) and bar_index - dBar <= obLookbackInput and close > dHi and (not obRequireConfirmInput or (not na(swH) and close > swH))
+    bool aBear = dispDn and not na(uBar) and bar_index - uBar <= obLookbackInput and close < uLo and (not obRequireConfirmInput or (not na(swL) and close < swL))
+    bool bBull = obRequireConfirmInput and not aBull and dispUpPrev and low > high[2] and not na(dBar[1]) and (bar_index - 1) - dBar[1] <= obLookbackInput and close[1] > dHi[1]
+    bool bBear = obRequireConfirmInput and not aBear and dispDnPrev and high < low[2] and not na(uBar[1]) and (bar_index - 1) - uBar[1] <= obLookbackInput and close[1] < uLo[1]
+    int bullBar = aBull ? dBar : dBar[1]
+    int bearBar = aBear ? uBar : uBar[1]
+    int dir = 0
+    float zTop = na
+    float zBot = na
+    int zT = na
+    if (aBull or bBull) and (na(usedBull) or bullBar != usedBull)
+        float xHi = aBull ? dHi : dHi[1]
+        float xLo = aBull ? dLo : dLo[1]
+        float xOp = aBull ? dOp : dOp[1]
+        float xCl = aBull ? dCl : dCl[1]
+        dir := 1
+        zTop := obZoneInput == "Body" ? math.max(xOp, xCl) : xHi
+        zBot := obZoneInput == "Body" ? math.min(xOp, xCl) : xLo
+        zT := aBull ? dT : dT[1]
+        usedBull := bullBar
+    else if (aBear or bBear) and (na(usedBear) or bearBar != usedBear)
+        float yHi = aBear ? uHi : uHi[1]
+        float yLo = aBear ? uLo : uLo[1]
+        float yOp = aBear ? uOp : uOp[1]
+        float yCl = aBear ? uCl : uCl[1]
+        dir := -1
+        zTop := obZoneInput == "Body" ? math.max(yOp, yCl) : yHi
+        zBot := obZoneInput == "Body" ? math.min(yOp, yCl) : yLo
+        zT := aBear ? uT : uT[1]
+        usedBear := bearBar
+    if not na(pvH)
+        swH := pvH
+    if not na(pvL)
+        swL := pvL
+    [dir, zTop, zBot, zT]
+
+string obTfEff = obTfInput == "" ? timeframe.period : obTfInput
+bool obHtfMode = obTfInput != "" and timeframe.in_seconds(obTfInput) > timeframe.in_seconds(timeframe.period)
+[obhDir, obhTop, obhBot, obhT] = request.security(syminfo.tickerid, obTfEff, f_obHtf(), barmerge.gaps_off, barmerge.lookahead_off)
+bool obhTurn = ta.change(time(obTfEff)) != 0
+
+// ---- detection on the chart timeframe ----
+bool obBullDispNow = close > open and (close - open) >= obDispMin
+bool obBearDispNow = close < open and (open - close) >= obDispMin
+bool obBullDispPrev = close[1] > open[1] and (close[1] - open[1]) >= obDispMin
+bool obBearDispPrev = close[1] < open[1] and (open[1] - close[1]) >= obDispMin
+
+// A: displacement on this candle (closes beyond the OB candle, and breaks the last swing if confirmation is required)
+bool obBullA = barstate.isconfirmed and obBullDispNow and not na(lastDnBar) and bar_index - lastDnBar <= obLookbackInput and close > lastDnHigh and (not obRequireConfirmInput or (not na(lastSwingHigh) and close > lastSwingHigh))
+bool obBearA = barstate.isconfirmed and obBearDispNow and not na(lastUpBar) and bar_index - lastUpBar <= obLookbackInput and close < lastUpLow and (not obRequireConfirmInput or (not na(lastSwingLow) and close < lastSwingLow))
+// B: displacement was the previous candle and this candle completes the FVG around it
+bool obBullB = barstate.isconfirmed and obRequireConfirmInput and not obBullA and obBullDispPrev and bullFvgRaw and not na(lastDnBar[1]) and (bar_index - 1) - lastDnBar[1] <= obLookbackInput and close[1] > lastDnHigh[1]
+bool obBearB = barstate.isconfirmed and obRequireConfirmInput and not obBearA and obBearDispPrev and bearFvgRaw and not na(lastUpBar[1]) and (bar_index - 1) - lastUpBar[1] <= obLookbackInput and close[1] < lastUpLow[1]
+
+int obBullBar = obBullA ? lastDnBar : lastDnBar[1]
+int obBearBar = obBearA ? lastUpBar : lastUpBar[1]
+
+if (obBullA or obBullB) and not obHtfMode and showObInput and isAllowedDay and obMarkCountBull < obMaxLabelsInput and (na(lastObBullUsed) or obBullBar != lastObBullUsed)
+    float bHi = obBullA ? lastDnHigh : lastDnHigh[1]
+    float bLo = obBullA ? lastDnLow : lastDnLow[1]
+    float bOp = obBullA ? lastDnOpen : lastDnOpen[1]
+    float bCl = obBullA ? lastDnClose : lastDnClose[1]
+    float bTop = obZoneInput == "Body" ? math.max(bOp, bCl) : bHi
+    float bBot = obZoneInput == "Body" ? math.min(bOp, bCl) : bLo
+    f_obAdd(true, obBullA ? lastDnTime : lastDnTime[1], bTop, bBot)
+    lastObBullUsed := obBullBar
+    obMarkCountBull := obMarkCountBull + 1
+    f_obTrim(true)
+
+if (obBearA or obBearB) and not obHtfMode and showObInput and isAllowedDay and obMarkCountBear < obMaxLabelsInput and (na(lastObBearUsed) or obBearBar != lastObBearUsed)
+    float sHi = obBearA ? lastUpHigh : lastUpHigh[1]
+    float sLo = obBearA ? lastUpLow : lastUpLow[1]
+    float sOp = obBearA ? lastUpOpen : lastUpOpen[1]
+    float sCl = obBearA ? lastUpClose : lastUpClose[1]
+    float sTop = obZoneInput == "Body" ? math.max(sOp, sCl) : sHi
+    float sBot = obZoneInput == "Body" ? math.min(sOp, sCl) : sLo
+    f_obAdd(false, obBearA ? lastUpTime : lastUpTime[1], sTop, sBot)
+    lastObBearUsed := obBearBar
+    obMarkCountBear := obMarkCountBear + 1
+    f_obTrim(false)
+
+// ---- creation from the higher-timeframe detection (when the HTF candle has just closed) ----
+if barstate.isconfirmed and obHtfMode and obhTurn and showObInput and isAllowedDay and nz(obhDir[1], 0) != 0
+    bool htfObBull = obhDir[1] > 0
+    if (htfObBull and obMarkCountBull < obMaxLabelsInput) or (not htfObBull and obMarkCountBear < obMaxLabelsInput)
+        f_obAdd(htfObBull, obhT[1], obhTop[1], obhBot[1])
+        if htfObBull
+            obMarkCountBull := obMarkCountBull + 1
+        else
+            obMarkCountBear := obMarkCountBear + 1
+        f_obTrim(htfObBull)
+
+// --- CRT with HTF Boxes (replaces the old "HTF Candles" side candles + floating table) ---
+crtEnableH1Input = input.bool(true, "Turn on CRT H1 test?", tooltip="Select 'True' to enable CRT H1 test", group="CRT", inline="1")
+crtTfInput = input.timeframe("60", "Time", group="CRT", inline="1")
+crtGreenInput = input.color(#02fc7f, "Green", group="CRT", inline="1")
+crtRedInput = input.color(#fd0901, "Red", group="CRT", inline="1")
+crtBigOnlyInput = input.bool(true, "Only check big candles?", tooltip="Select 'true' to check only large candles", group="CRT")
+crtMaxWickInput = input.float(0.25, "Maximum candle wick ratio (compared to the entire candle)", minval=0.01, maxval=1, step=0.01, tooltip="Apply when testing large candles.", group="CRT")
+crtShowBoxesInput = input.bool(true, "HTF Candle", group="CRT", inline="htf")
+crtBoxTfInput = input.timeframe("60", "", group="CRT", inline="htf")
+crtBoxMaxInput = input.int(10, "", group="CRT", inline="htf")
+
+// --- CRT hour candles (6 / 10 / 14, New York time) ---
+bool crtIsHigherTf = timeframe.period == crtTfInput
+int crtHour = hour(time, NY_TIMEZONE)
+bool crtIsTargetCandle = crtEnableH1Input and (crtHour == 6 or crtHour == 10 or crtHour == 14)
+
+var float crtHigh = na
+var float crtLow = na
+var int crtIndex = na
+
+if crtIsTargetCandle and crtIsHigherTf and barstate.isconfirmed
+    crtHigh := high
+    crtLow := low
+    crtIndex := bar_index
+
+if not na(crtHigh) and bar_index == crtIndex + 1
+    if low < crtHigh and high > crtHigh and close < crtHigh and barstate.isconfirmed
+        line.new(x1=crtIndex, y1=crtHigh, x2=bar_index, y2=crtHigh, color=crtGreenInput, width=2, extend=extend.none)
+        alert("High CRT sweep!  " + "\nMã:" + syminfo.ticker + " " + timeframe.period + "\nAbout LTF wait for confirmation to place order", alert.freq_once_per_bar)
+
+if not na(crtLow) and bar_index == crtIndex + 1
+    if high > crtLow and low < crtLow and close > crtLow and barstate.isconfirmed
+        line.new(x1=crtIndex, y1=crtLow, x2=bar_index, y2=crtLow, color=crtRedInput, width=2, extend=extend.none)
+        alert("Low CRT sweep!  " + "\nMã:" + syminfo.ticker + " " + timeframe.period + "\nAbout LTF wait for confirmation to place order", alert.freq_once_per_bar)
+
+barcolor(crtIsTargetCandle and crtIsHigherTf ? color.new(color.red, 35) : na)
+
+// --- Big-candle CRT test ---
+float crtUpperWick = high - math.max(open, close)
+float crtLowerWick = math.min(open, close) - low
+float crtTotalWick = crtUpperWick + crtLowerWick
+float crtTotalSize = high - low
+bool crtIsLarge = (crtTotalWick / crtTotalSize) <= crtMaxWickInput
+bool crtShouldCheck = crtBigOnlyInput ? crtIsLarge : true
+
+barcolor(crtBigOnlyInput and crtIsLarge ? (close > open ? color.green : color.red) : na)
+
+var float crtHighs = na
+var float crtLows = na
+var int crtIndexs = na
+
+if crtShouldCheck and barstate.isconfirmed
+    crtHighs := high
+    crtLows := low
+    crtIndexs := bar_index
+
+if not na(crtHighs) and bar_index == crtIndexs + 1
+    if low < crtHighs and high > crtHighs and close < crtHighs and barstate.isconfirmed and close < open
+        line.new(x1=crtIndexs, y1=crtHighs, x2=bar_index, y2=crtHighs, color=color.new(color.green, 0), width=2, extend=extend.none)
+        alert("Mức cao của nến CRT bị quét!  " + "\nMã:" + syminfo.ticker + " " + timeframe.period + "\nAbout LTF wait for confirmation to place order", alert.freq_once_per_bar)
+
+if not na(crtLows) and bar_index == crtIndexs + 1
+    if high > crtLows and low < crtLows and close > crtLows and barstate.isconfirmed and close > open
+        line.new(x1=crtIndexs, y1=crtLows, x2=bar_index, y2=crtLows, color=color.new(color.red, 0), width=2, extend=extend.none)
+        alert("Mức thấp của nến CRT bị quét!  " + "\nMã:" + syminfo.ticker + " " + timeframe.period + "\nAbout LTF wait for confirmation to place order", alert.freq_once_per_bar)
+
+// --- HTF candle boxes (right margin) ---
+// Candle DATA only changes once a chart bar has CLOSED, so live ticks can never add duplicate candles.
+// The boxes are rebuilt on the last bar every tick from that data plus the live bar, so they always sit next to the newest candle.
+type CrtCandle
+    float o
+    float c
+    float h
+    float l
+    bool special
+
+const int CRT_OFFSET = 10
+const int CRT_WIDTH = 2
+const int CRT_BUFFER = 1
+
+var array<CrtCandle> crtCandles = array.new<CrtCandle>()
+var array<box> crtDrawBoxes = array.new<box>()
+var array<line> crtDrawWicks = array.new<line>()
+
+bool crtNewHtf = ta.change(time(crtBoxTfInput)) > 0
+bool crtSpecialNow = crtHour == 6 or crtHour == 10 or crtHour == 14
+
+if barstate.isconfirmed and crtShowBoxesInput
+    if crtNewHtf
+        array.unshift(crtCandles, CrtCandle.new(open, close, high, low, crtSpecialNow))
+        while array.size(crtCandles) > crtBoxMaxInput
+            array.pop(crtCandles)
+    else if array.size(crtCandles) > 0
+        CrtCandle crtHead = array.first(crtCandles)
+        crtHead.h := math.max(crtHead.h, high)
+        crtHead.l := math.min(crtHead.l, low)
+        crtHead.c := close
+
+if barstate.islast
+    while array.size(crtDrawBoxes) > 0
+        box.delete(array.pop(crtDrawBoxes))
+    while array.size(crtDrawWicks) > 0
+        line.delete(array.pop(crtDrawWicks))
+    array<CrtCandle> crtList = array.copy(crtCandles)
+    if crtShowBoxesInput
+        if crtNewHtf and not barstate.isconfirmed
+            // a new HTF candle has just opened on this still-forming bar
+            array.unshift(crtList, CrtCandle.new(open, close, high, low, crtSpecialNow))
+            while array.size(crtList) > crtBoxMaxInput
+                array.pop(crtList)
+        else if array.size(crtList) > 0
+            // the running HTF candle follows the live price
+            CrtCandle crtLive = array.first(crtList)
+            array.set(crtList, 0, CrtCandle.new(crtLive.o, close, math.max(crtLive.h, high), math.min(crtLive.l, low), crtLive.special))
+    int crtN = array.size(crtList)
+    if crtShowBoxesInput and crtN > 0
+        for i = 0 to crtN - 1
+            CrtCandle cd = array.get(crtList, i)
+            int crtShift = CRT_OFFSET + (CRT_WIDTH + CRT_BUFFER) * (crtN - i - 1)
+            int crtXl = bar_index + crtShift
+            int crtXr = crtXl + CRT_WIDTH
+            int crtXm = crtXl + int(CRT_WIDTH / 2)
+            float crtBodyTop = math.max(cd.o, cd.c)
+            float crtBodyBot = math.min(cd.o, cd.c)
+            color crtFill = cd.special ? color.purple : (cd.c > cd.o ? color.green : color.red)
+            color crtBorder = cd.special ? color.purple : color.black
+            array.push(crtDrawBoxes, box.new(crtXl, crtBodyTop, crtXr, crtBodyBot, border_color=crtBorder, border_width=1, bgcolor=crtFill))
+            array.push(crtDrawWicks, line.new(crtXm, cd.h, crtXm, crtBodyTop, color=crtBorder))
+            array.push(crtDrawWicks, line.new(crtXm, crtBodyBot, crtXm, cd.l, color=crtBorder))
+
+// --- Higher-timeframe CISD: CISD (1H) drawn on any lower timeframe ---
+showHtfCisdInput = input.bool(true, "Show higher-timeframe CISD", group="CISD", tooltip="CISD computed on the higher timeframe and printed here as CISD (1H). Dotted line and its own colour so it never mixes with this chart's CISD. Uses the same pullback tolerance, break window, min run and buffer as the chart CISD.")
+htfCisdTfInput = input.timeframe("60", "HTF CISD timeframe", group="CISD")
+htfCisdKeepInput = input.int(20, "Keep last N HTF CISD", minval=1, maxval=40, group="CISD")
+
+f_htfCisdSig() =>
+    var float dnLvl = na
+    var int dnCnt = 0
+    var int dnGap = 0
+    var int dnLast = na
+    var int dnOrg = na
+    var float upLvl = na
+    var int upCnt = 0
+    var int upGap = 0
+    var int upLast = na
+    var int upOrg = na
+    int hSig = 0
+    float hLvl = na
+    int hOrg = na
+    float hBuf = cisdBufferAtrInput * nz(ta.atr(14), syminfo.mintick * 20)
+    if close < open
+        if na(dnLvl) or dnGap > cisdPullbackInput
+            dnLvl := open
+            dnCnt := 0
+            dnOrg := time
+        dnCnt := dnCnt + 1
+        dnLast := bar_index
+        dnGap := 0
+    else
+        dnGap := dnGap + 1
+    if close > open
+        if na(upLvl) or upGap > cisdPullbackInput
+            upLvl := open
+            upCnt := 0
+            upOrg := time
+        upCnt := upCnt + 1
+        upLast := bar_index
+        upGap := 0
+    else
+        upGap := upGap + 1
+    bool dnLive = not na(dnLvl) and bar_index - dnLast <= cisdValidBarsInput
+    bool upLive = not na(upLvl) and bar_index - upLast <= cisdValidBarsInput
+    if dnLive and close > dnLvl + hBuf
+        if dnCnt >= cisdMinRunInput
+            hSig := 1
+            hLvl := dnLvl
+            hOrg := dnOrg
+        dnLvl := na
+        dnCnt := 0
+    else if not na(dnLvl) and not dnLive
+        dnLvl := na
+        dnCnt := 0
+    if upLive and close < upLvl - hBuf
+        if upCnt >= cisdMinRunInput
+            hSig := -1
+            hLvl := upLvl
+            hOrg := upOrg
+        upLvl := na
+        upCnt := 0
+    else if not na(upLvl) and not upLive
+        upLvl := na
+        upCnt := 0
+    [hSig, hLvl, hOrg]
+
+[hSigRaw, hLvlRaw, hOrgRaw] = request.security(syminfo.tickerid, htfCisdTfInput, f_htfCisdSig(), barmerge.gaps_off, barmerge.lookahead_off)
+bool htfBarTurned = ta.change(time(htfCisdTfInput)) != 0
+bool htfCisdClosed = htfBarTurned and nz(hSigRaw[1], 0) != 0 and not na(hLvlRaw[1])
+string htfCisdName = htfCisdTfInput == "60" ? "1H" : htfCisdTfInput == "240" ? "4H" : htfCisdTfInput == "D" ? "1D" : htfCisdTfInput == "W" ? "1W" : htfCisdTfInput
+var line[] htfCisdLines = array.new_line()
+var label[] htfCisdLabels = array.new_label()
+var int htfCisdState = 0
+int htfCisdSign = nz(hSigRaw[1], 0)
+bool htfCisdFirst = htfCisdClosed and htfCisdSign != htfCisdState
+if htfCisdClosed
+    htfCisdState := htfCisdSign
+if showHtfCisdInput and isAllowedDay and htfCisdClosed and timeframe.in_seconds(htfCisdTfInput) > timeframe.in_seconds(timeframe.period)
+    color htfCol = markerColorInput
+    float htfDrawLvl = hLvlRaw[1]
+    // line starts at the origin HTF candle and runs 20 chart bars past the break
+    int htfOrgT = nz(hOrgRaw[1], time)
+    int htfEndT = time + 20 * timeframe.in_seconds(timeframe.period) * 1000
+    line htfLn = line.new(htfOrgT, htfDrawLvl, htfEndT, htfDrawLvl, xloc=xloc.bar_time, color=htfCol, style=line.style_dotted, width=2)
+    label htfLb = label.new(htfEndT, htfDrawLvl, (not cisdAlternateInput or htfCisdFirst) ? "CISD (" + htfCisdName + ")" : "", xloc=xloc.bar_time, style=label.style_label_left, color=color.new(htfCol, 100), textcolor=htfCol, size=size.small)
+    array.push(htfCisdLines, htfLn)
+    array.push(htfCisdLabels, htfLb)
+    while array.size(htfCisdLines) > htfCisdKeepInput
+        line.delete(array.shift(htfCisdLines))
+        label.delete(array.shift(htfCisdLabels))
+
+// --- CISD text, rebuilt on the last bar ---
+var label[] cisdTextLabels = array.new_label()
+if barstate.islast
+    while array.size(cisdTextLabels) > 0
+        label.delete(array.pop(cisdTextLabels))
+    if showCisd
+        for [k, cisdObj] in cisdLines
+            if k < array.size(cisdLvls) and array.get(cisdHasText, k)
+                float cLvl = array.get(cisdLvls, k)
+                bool cBull = array.get(cisdIsBull, k)
+                bool cWeak = array.get(cisdIsWeak, k)
+                color cCol = markerColorInput
+                string cTxt = cWeak ? "CISD 1" : "CISD"
+                label cLb = label.new(array.get(cisdBars, k) + cisdKeepBarsInput, cLvl, cTxt, xloc=xloc.bar_index, style=label.style_label_left, color=color.new(cCol, 100), textcolor=cCol, size=size.small)
+                array.push(cisdTextLabels, cLb)
+
+// --- Swing updates (after sweep checks, so only previously confirmed swings qualify) ---
+if barstate.isconfirmed and not na(confirmedPivotHigh)
+    lastSwingHigh := confirmedPivotHigh
+    lastSwingHighBar := bar_index - pivotStrengthInput
+if barstate.isconfirmed and not na(confirmedPivotLow)
+    lastSwingLow := confirmedPivotLow
+    lastSwingLowBar := bar_index - pivotStrengthInput
+
+// --- Alerts ---
+alertcondition(showCisd and (bullCisd or bullCisdWeak), "Bullish CISD", "Bullish CISD on {{ticker}} {{interval}}")
+alertcondition(showCisd and (bearCisd or bearCisdWeak), "Bearish CISD", "Bearish CISD on {{ticker}} {{interval}}")
