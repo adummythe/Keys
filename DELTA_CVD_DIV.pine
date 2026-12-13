@@ -1,0 +1,190 @@
+
+ //@version=6
+indicator("Trade Delta + CVD Divergence", overlay=true, max_lines_count=500)
+
+//-----------------------------------------------------------------------------
+// Settings
+//-----------------------------------------------------------------------------
+footprintTicks = input.int(70, "Footprint ticks per row", minval=1, maxval=1000)
+pivot = input.int(3, "Price pivot strength", minval=1, maxval=20)
+maxAge = input.int(60, "Maximum swing age (bars)", minval=5, maxval=500)
+minSwingAtr = input.float(0.25, "Minimum price break (ATR)", minval=0, step=0.05)
+
+keep = input.int(30, "Maximum lines to keep per side", minval=1, maxval=200)
+useFootprint = input.bool(true, "Use trade footprint when available")
+
+showLive = input.bool(true, "Live Divergence Lines", group="Live")
+
+bullColor = input.color(color.rgb(8, 153, 129), "Bullish Divergence", group="Style")
+bearColor = input.color(color.rgb(242, 54, 69), "Bearish Divergence", group="Style")
+lineWidth = input.int(2, "Line Width", minval=1, maxval=5, group="Style")
+
+//-----------------------------------------------------------------------------
+// Delta and CVD
+//-----------------------------------------------------------------------------
+fp = request.footprint(footprintTicks, 70)
+fpDelta = na(fp) ? na : fp.delta()
+
+proxy = volume * (
+     2 * (close - low) /
+     math.max(high - low, syminfo.mintick) - 1
+)
+
+delta = useFootprint and not na(fpDelta) ? fpDelta : proxy
+cvd = ta.cum(nz(delta))
+
+atr = ta.atr(14)
+
+//-----------------------------------------------------------------------------
+// Price pivots
+//-----------------------------------------------------------------------------
+ph = ta.pivothigh(high, pivot, pivot)
+pl = ta.pivotlow(low, pivot, pivot)
+
+//-----------------------------------------------------------------------------
+// Previous swing highs
+//-----------------------------------------------------------------------------
+var float prevHigh = na
+var float prevHighCvd = na
+var int prevHighBar = na
+
+// Previous swing lows
+var float prevLow = na
+var float prevLowCvd = na
+var int prevLowBar = na
+
+//-----------------------------------------------------------------------------
+// Line storage
+//-----------------------------------------------------------------------------
+var line[] bearLines = array.new_line()
+var line[] bullLines = array.new_line()
+
+// Live lines
+var line liveBear = na
+var line liveBull = na
+
+//-----------------------------------------------------------------------------
+// Confirmed bearish divergence
+//-----------------------------------------------------------------------------
+if not na(ph)
+    currentHigh = ph
+    currentHighCvd = cvd[pivot]
+    currentHighBar = bar_index - pivot
+
+    validPrevious = not na(prevHigh) and
+         not na(prevHighCvd) and
+         not na(prevHighBar)
+
+    validAge = validPrevious and
+         currentHighBar - prevHighBar <= maxAge
+
+    bearish = validAge and
+         currentHigh > prevHigh + minSwingAtr * atr[pivot] and
+         currentHighCvd < prevHighCvd
+
+    if bearish
+        newBear = line.new(
+             prevHighBar, prevHigh,
+             currentHighBar, currentHigh,
+             xloc=xloc.bar_index,
+             color=bearColor,
+             width=lineWidth,
+             style=line.style_solid
+         )
+
+        array.push(bearLines, newBear)
+
+        if array.size(bearLines) > keep
+            line.delete(array.shift(bearLines))
+
+    prevHigh := currentHigh
+    prevHighCvd := currentHighCvd
+    prevHighBar := currentHighBar
+
+//-----------------------------------------------------------------------------
+// Confirmed bullish divergence
+//-----------------------------------------------------------------------------
+if not na(pl)
+    currentLow = pl
+    currentLowCvd = cvd[pivot]
+    currentLowBar = bar_index - pivot
+
+    validPrevious = not na(prevLow) and
+         not na(prevLowCvd) and
+         not na(prevLowBar)
+
+    validAge = validPrevious and
+         currentLowBar - prevLowBar <= maxAge
+
+    bullish = validAge and
+         currentLow < prevLow - minSwingAtr * atr[pivot] and
+         currentLowCvd > prevLowCvd
+
+    if bullish
+        newBull = line.new(
+             prevLowBar, prevLow,
+             currentLowBar, currentLow,
+             xloc=xloc.bar_index,
+             color=bullColor,
+             width=lineWidth,
+             style=line.style_solid
+         )
+
+        array.push(bullLines, newBull)
+
+        if array.size(bullLines) > keep
+            line.delete(array.shift(bullLines))
+
+    prevLow := currentLow
+    prevLowCvd := currentLowCvd
+    prevLowBar := currentLowBar
+
+//-----------------------------------------------------------------------------
+// Live divergence
+//-----------------------------------------------------------------------------
+if barstate.islast
+    // Remove previous live lines
+    if not na(liveBear)
+        line.delete(liveBear)
+        liveBear := na
+
+    if not na(liveBull)
+        line.delete(liveBull)
+        liveBull := na
+
+    if showLive
+        // Live bearish divergence
+        liveBearCondition = not na(prevHigh) and
+             not na(prevHighCvd) and
+             not na(prevHighBar) and
+             bar_index - prevHighBar <= maxAge and
+             high > prevHigh + minSwingAtr * atr and
+             cvd < prevHighCvd
+
+        if liveBearCondition
+            liveBear := line.new(
+                 prevHighBar, prevHigh,
+                 bar_index, high,
+                 xloc=xloc.bar_index,
+                 color=bearColor,
+                 width=lineWidth,
+                 style=line.style_dashed
+             )
+
+        // Live bullish divergence
+        liveBullCondition = not na(prevLow) and
+             not na(prevLowCvd) and
+             not na(prevLowBar) and
+             bar_index - prevLowBar <= maxAge and
+             low < prevLow - minSwingAtr * atr and
+             cvd > prevLowCvd
+
+        if liveBullCondition
+            liveBull := line.new(
+                 prevLowBar, prevLow,
+                 bar_index, low,
+                 xloc=xloc.bar_index,
+                 color=bullColor,
+                 width=lineWidth,
+                 style=line.style_dashed
+             )
