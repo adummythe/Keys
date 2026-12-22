@@ -1,0 +1,763 @@
+// Pravex Script v1
+indicator('CVD Divergence - SMT Line Mapping', overlay = true)
+
+// v2: Candle-clear validation uses the full candle high/low range across
+// each candle's time interval. All confirmed and live LTF / HTF lines use it.
+// HTF price anchors remain mapped to the exact chart candle that made the wick.
+// Delta is a close-location volume estimate, not true aggressor-side footprint delta.
+
+// ---------------------------------------------------------------
+// SETTINGS
+// ---------------------------------------------------------------
+
+symA = input.symbol('BTCUSDT', 'Symbol (same as chart)')
+
+L = input(3, 'Pivot length', min = 1, max = 20, legend = false)
+maxAge = input(60, 'Max candles between swings (source timeframe)', min = 5, max = 500, legend = false)
+maxBack = input(3000, 'Max chart candles searched to place HTF swings', min = 100, max = 20000, legend = false)
+minSwingAtr = input(0.25, 'Minimum price break (ATR)', min = 0, max = 5, step = 0.05, legend = false)
+atrLength = input(14, 'ATR Length', min = 1, max = 200, legend = false)
+
+showLTF = input(true, 'Show chart-timeframe CVD divergence', legend = false)
+showHTF = input(true, 'Show higher-timeframe CVD divergence', legend = false)
+showConfirmed = input(true, 'Show confirmed divergence', legend = false)
+showLive = input(true, 'Live CVD divergence lines', legend = false)
+
+showLabels = input(true, 'Show CVD Labels', legend = false)
+keepN = input(3, 'Maximum CVD Lines (confirmed + live)', min = 1, max = 200, legend = false)
+
+use1 = input(true, 'Timeframe 1 on', legend = false)
+tf1 = input.timeframe('1h', 'Timeframe 1')
+
+use2 = input(true, 'Timeframe 2 on', legend = false)
+tf2 = input.timeframe('4h', 'Timeframe 2')
+
+use3 = input(true, 'Timeframe 3 on', legend = false)
+tf3 = input.timeframe('1D', 'Timeframe 3')
+
+bullColor = input(#089981, 'Bullish CVD Divergence', legend = false)
+bearColor = input(#F23645, 'Bearish CVD Divergence', legend = false)
+lineWidth = input(2, 'Line Width', min = 1, max = 5, legend = false)
+
+// ---------------------------------------------------------------
+// DELTA ESTIMATE AND CVD
+// ---------------------------------------------------------------
+
+// delta = volume * (2 * (close - low) / max(high - low, minTick) - 1)
+// This estimates delta from candle close location. It is NOT bid/ask footprint delta.
+
+cvd = symbol(symA, cum(volume * (
+    2 * (close - low) /
+    max(high - low, 0.00000001) - 1
+)))
+
+atrValue = symbol(symA, atr(atrLength))
+
+// Live chart-symbol values are requested separately for developing lines.
+liveHigh = symbol(symA, high, live = true)
+liveLow = symbol(symA, low, live = true)
+
+liveCvd = symbol(symA, cum(volume * (
+    2 * (close - low) /
+    max(high - low, 0.00000001) - 1
+)), live = true)
+
+liveAtr = symbol(symA, atr(atrLength), live = true)
+
+// ---------------------------------------------------------------
+// GLOBAL DRAWING HISTORY - SAME MODEL AS SMT
+// ---------------------------------------------------------------
+
+keep confirmedLines = []
+keep confirmedLabels = []
+keep liveLines = []
+keep liveLabels = []
+
+// ---------------------------------------------------------------
+// CLEAR PREVIOUS LIVE DRAWINGS - SAME AS SMT
+// ---------------------------------------------------------------
+
+if isLast
+
+    for oldLine in liveLines
+        if not na(oldLine)
+            remove(oldLine)
+
+    for oldLabel in liveLabels
+        if not na(oldLabel)
+            remove(oldLabel)
+
+    liveLines.clear()
+    liveLabels.clear()
+
+// ---------------------------------------------------------------
+// GLOBAL CONFIRMED DRAWING FUNCTION
+// Label sits at the midpoint of the divergence line.
+// ---------------------------------------------------------------
+
+drawConfirmed(x1, y1, x2, y2, col, lineStyle, txt, priceValue, place, labelX) =>
+
+    newLine = segment(
+        x1, y1,
+        x2, y2,
+        col, lineWidth, lineStyle
+    )
+
+    newLabel = na
+
+    if showLabels
+        newLabel = label(
+            txt,
+            (y1 + y2) / 2,
+            col,
+            place,
+            x = (x1 + x2) / 2
+        )
+
+    confirmedLines.push(newLine)
+    confirmedLabels.push(newLabel)
+
+// ---------------------------------------------------------------
+// GLOBAL LIVE DRAWING FUNCTION
+// ---------------------------------------------------------------
+
+drawLive(x1, y1, x2, y2, col, txt, priceValue, place, labelX) =>
+
+    newLine = segment(
+        x1, y1,
+        x2, y2,
+        col, lineWidth, 'solid'
+    )
+
+    newLabel = na
+
+    if showLabels
+        newLabel = label(
+            txt,
+            (y1 + y2) / 2,
+            col,
+            place,
+            x = (x1 + x2) / 2
+        )
+
+    liveLines.push(newLine)
+    liveLabels.push(newLabel)
+
+// ---------------------------------------------------------------
+// LINE VALIDATION - FULL CANDLE INTERSECTION TEST
+// ---------------------------------------------------------------
+
+// A line is rejected when any intermediate chart candle's high-low range
+// intersects the line anywhere during that candle's time interval.
+// Start and end anchor candles are excluded so the line can meet its pivots.
+// This is stricter and more accurate than testing only high > line (or low < line).
+clean(t1, y1, t2, y2, isHigh) =>
+
+    ok = not na(t1) and not na(t2) and not na(y1) and not na(y2) and t2 > t1
+
+    if ok
+        for i = 1 to maxBack
+
+            if na(time[i]) or na(time[i - 1])
+                break
+
+            // Stop once the scan reaches the first anchor or older candles.
+            if time[i] <= t1
+                break
+
+            // Only test candles whose opening time is strictly between anchors.
+            if time[i] < t2
+
+                candleStartTime = time[i]
+                candleEndTime = min(time[i - 1], t2)
+
+                if candleEndTime > candleStartTime
+
+                    lineAtCandleStart =
+                        y1 + (y2 - y1) * (candleStartTime - t1) / (t2 - t1)
+
+                    lineAtCandleEnd =
+                        y1 + (y2 - y1) * (candleEndTime - t1) / (t2 - t1)
+
+                    lineMin = min(lineAtCandleStart, lineAtCandleEnd)
+                    lineMax = max(lineAtCandleStart, lineAtCandleEnd)
+
+                    // Any overlap with the full wick range means the line
+                    // would pass through or touch an intermediate candle.
+                    intersectsCandle =
+                        lineMax >= low[i] and
+                        lineMin <= high[i]
+
+                    if intersectsCandle
+                        ok = false
+                        break
+
+    ok
+
+// ---------------------------------------------------------------
+// PART 1: CHART-TIMEFRAME CVD DIVERGENCE
+// ---------------------------------------------------------------
+
+ph = symbol(symA, pivotHigh(L, L))
+pl = symbol(symA, pivotLow(L, L))
+
+keep prevHigh = na
+keep prevHighCvd = na
+keep prevHighBar = na
+
+keep prevLow = na
+keep prevLowCvd = na
+keep prevLowBar = na
+
+keep lastBearHigh = -1
+keep lastBullLow = -1
+
+// CVD reference from the previous confirmed price swing.
+keep liveRefHighCvd = na
+keep liveRefLowCvd = na
+
+newBear = false
+newBull = false
+
+// Confirmed bearish divergence: price higher high, CVD lower high.
+if showLTF and ph > 0
+
+    currentHigh = ph
+    currentHighCvd = cvd[L]
+    currentHighBar = index - L
+    currentHighAtr = atrValue[L]
+
+    liveRefHighCvd = prevHighCvd
+
+    validPrevious =
+        not na(prevHigh) and
+        not na(prevHighCvd) and
+        not na(prevHighBar)
+
+    validAge = validPrevious and
+        currentHighBar - prevHighBar <= maxAge
+
+    bearish = validAge and
+        currentHigh > prevHigh + minSwingAtr * currentHighAtr and
+        currentHighCvd < prevHighCvd
+
+    if bearish and showConfirmed and currentHighBar != lastBearHigh and
+        clean(time[index - prevHighBar], prevHigh,
+            time[index - currentHighBar], currentHigh, true)
+
+        newBear = true
+
+        drawConfirmed(
+            prevHighBar, prevHigh,
+            currentHighBar, currentHigh,
+            bearColor, 'solid',
+            'CVD Bear LH',
+            currentHigh, 'above', currentHighBar
+        )
+
+        lastBearHigh = currentHighBar
+
+    prevHigh = currentHigh
+    prevHighCvd = currentHighCvd
+    prevHighBar = currentHighBar
+
+// Confirmed bullish divergence: price lower low, CVD higher low.
+if showLTF and pl > 0
+
+    currentLow = pl
+    currentLowCvd = cvd[L]
+    currentLowBar = index - L
+    currentLowAtr = atrValue[L]
+
+    liveRefLowCvd = prevLowCvd
+
+    validPrevious =
+        not na(prevLow) and
+        not na(prevLowCvd) and
+        not na(prevLowBar)
+
+    validAge = validPrevious and
+        currentLowBar - prevLowBar <= maxAge
+
+    bullish = validAge and
+        currentLow < prevLow - minSwingAtr * currentLowAtr and
+        currentLowCvd > prevLowCvd
+
+    if bullish and showConfirmed and currentLowBar != lastBullLow and
+        clean(time[index - prevLowBar], prevLow,
+            time[index - currentLowBar], currentLow, false)
+
+        newBull = true
+
+        drawConfirmed(
+            prevLowBar, prevLow,
+            currentLowBar, currentLow,
+            bullColor, 'solid',
+            'CVD Bull HL',
+            currentLow, 'below', currentLowBar
+        )
+
+        lastBullLow = currentLowBar
+
+    prevLow = currentLow
+    prevLowCvd = currentLowCvd
+    prevLowBar = currentLowBar
+
+alert(newBear, 'CVD Divergence: confirmed bearish')
+alert(newBull, 'CVD Divergence: confirmed bullish')
+
+// ---------------------------------------------------------------
+// LIVE CHART-TIMEFRAME CVD - RUNNING PRICE / CVD EXTREMES
+// ---------------------------------------------------------------
+
+keep runHigh = na
+keep runHighBar = na
+keep runHighCvd = na
+
+keep runLow = na
+keep runLowBar = na
+keep runLowCvd = na
+
+// Reset the high-side trackers at each newly confirmed price high.
+if ph > 0
+
+    runHigh = ph
+    runHighBar = index - L
+    runHighCvd = cvd[L]
+
+    for scanRH = 0 to L - 1
+
+        if not na(high[scanRH]) and high[scanRH] > runHigh
+            runHigh = high[scanRH]
+            runHighBar = index - scanRH
+
+        if not na(cvd[scanRH]) and
+            (na(runHighCvd) or cvd[scanRH] > runHighCvd)
+
+            runHighCvd = cvd[scanRH]
+
+// Reset the low-side trackers at each newly confirmed price low.
+if pl > 0
+
+    runLow = pl
+    runLowBar = index - L
+    runLowCvd = cvd[L]
+
+    for scanRL = 0 to L - 1
+
+        if not na(low[scanRL]) and low[scanRL] < runLow
+            runLow = low[scanRL]
+            runLowBar = index - scanRL
+
+        if not na(cvd[scanRL]) and
+            (na(runLowCvd) or cvd[scanRL] < runLowCvd)
+
+            runLowCvd = cvd[scanRL]
+
+// Continue tracking independent price and CVD extremes.
+if isLast
+
+    if not na(liveHigh) and
+        (na(runHigh) or liveHigh > runHigh)
+
+        runHigh = liveHigh
+        runHighBar = index
+
+    if not na(liveLow) and
+        (na(runLow) or liveLow < runLow)
+
+        runLow = liveLow
+        runLowBar = index
+
+    if not na(liveCvd)
+
+        if na(runHighCvd) or liveCvd > runHighCvd
+            runHighCvd = liveCvd
+
+        if na(runLowCvd) or liveCvd < runLowCvd
+            runLowCvd = liveCvd
+
+else
+
+    if not na(high) and
+        (na(runHigh) or high > runHigh)
+
+        runHigh = high
+        runHighBar = index
+
+    if not na(low) and
+        (na(runLow) or low < runLow)
+
+        runLow = low
+        runLowBar = index
+
+    if not na(cvd)
+
+        if na(runHighCvd) or cvd > runHighCvd
+            runHighCvd = cvd
+
+        if na(runLowCvd) or cvd < runLowCvd
+            runLowCvd = cvd
+
+// LIVE CHART-TIMEFRAME DIVERGENCE
+if isLast and showLTF and showLive
+
+    liveBearCondition =
+        not na(prevHigh) and
+        not na(liveRefHighCvd) and
+        not na(prevHighBar) and
+        not na(runHigh) and
+        not na(runHighCvd) and
+        not na(liveAtr) and
+        index - prevHighBar <= maxAge and
+        runHigh > prevHigh + minSwingAtr * liveAtr and
+        runHighCvd < liveRefHighCvd
+
+    if liveBearCondition and
+        clean(time[index - prevHighBar], prevHigh,
+            time[index - runHighBar], runHigh, true)
+
+        drawLive(
+            prevHighBar, prevHigh,
+            runHighBar, runHigh,
+            bearColor,
+            'CVD Bear LH live',
+            runHigh, 'above', runHighBar
+        )
+
+    liveBullCondition =
+        not na(prevLow) and
+        not na(liveRefLowCvd) and
+        not na(prevLowBar) and
+        not na(runLow) and
+        not na(runLowCvd) and
+        not na(liveAtr) and
+        index - prevLowBar <= maxAge and
+        runLow < prevLow - minSwingAtr * liveAtr and
+        runLowCvd > liveRefLowCvd
+
+    if liveBullCondition and
+        clean(time[index - prevLowBar], prevLow,
+            time[index - runLowBar], runLow, false)
+
+        drawLive(
+            prevLowBar, prevLow,
+            runLowBar, runLow,
+            bullColor,
+            'CVD Bull HL live',
+            runLow, 'below', runLowBar
+        )
+
+// ---------------------------------------------------------------
+// PART 2: HIGHER-TIMEFRAME CVD DIVERGENCE ENGINE
+// HTF pivots and live extremes are anchored to exact chart candles.
+// Symbol A is expected to match the chart market.
+// ---------------------------------------------------------------
+
+side(isHigh, pv, pt, pc, pa, lp, lc, la, ld, dur, lt, tfName, col, on) =>
+
+    keep prevP = na
+    keep prevC = na
+    keep prevX = na
+    keep prevT = na
+    keep lastT = -1
+
+    keep liveReferenceCvd = na
+
+    keep liveAnchorRefTime = na
+    keep livePriceExtreme = na
+    keep livePriceExtremeTime = na
+    keep liveCvdExtreme = na
+
+    fired = false
+
+    kind = isHigh ? 'Bear LH' : 'Bull HL'
+    place = isHigh ? 'above' : 'below'
+
+    // Locate the exact chart candle inside the source HTF candle
+    // that printed the source pivot wick.
+    xt = pt
+    pivotFound = false
+
+    if on and not na(pv) and not na(pt) and not na(dur) and dur > 0
+
+        for i = 0 to maxBack
+
+            if na(time[i])
+                break
+
+            if time[i] < pt
+                break
+
+            hit = isHigh ? high[i] == pv : low[i] == pv
+
+            if hit and time[i] < pt + dur
+                xt = time[i]
+                pivotFound = true
+                break
+
+    if on and not na(pv) and not na(pt) and
+        not na(pc) and pivotFound and pt != lastT
+
+        lastT = pt
+
+        // Confirmed HTF divergence compares two completed HTF pivots.
+        if not na(prevP) and
+            not na(prevC) and
+            not na(prevX) and
+            not na(prevT)
+
+            ageOk = pt > prevT and pt - prevT <= maxAge * dur
+
+            div = isHigh ?
+                (pv > prevP + minSwingAtr * pa and pc < prevC) :
+                (pv < prevP - minSwingAtr * pa and pc > prevC)
+
+            if showConfirmed and ageOk and div and
+                clean(prevX, prevP, xt, pv, isHigh)
+
+                fired = true
+
+                drawConfirmed(
+                    prevX, prevP,
+                    xt, pv,
+                    col, 'solid',
+                    '{tfName} CVD {kind}',
+                    pv, place, xt
+                )
+
+        // Save previous pivot CVD before replacing the pivot state.
+        liveReferenceCvd = prevC
+
+        prevP = pv
+        prevC = pc
+        prevX = xt
+        prevT = pt
+
+        // Reset live price and CVD trackers at the exact mapped HTF pivot.
+        liveAnchorRefTime = xt
+        livePriceExtreme = pv
+        livePriceExtremeTime = xt
+        liveCvdExtreme = pc
+
+        // Scan chart candles from the pivot forward. Price and CVD extremes
+        // are independent; the price endpoint always stays on its own wick candle.
+        for anchorScan = 0 to maxBack
+
+            if na(time[anchorScan])
+                break
+
+            if time[anchorScan] < xt
+                break
+
+            anchorPrice = isHigh ? high[anchorScan] : low[anchorScan]
+            anchorCvd = lc[anchorScan]
+
+            if not na(anchorPrice)
+
+                if isHigh and anchorPrice > livePriceExtreme
+                    livePriceExtreme = anchorPrice
+                    livePriceExtremeTime = time[anchorScan]
+
+                if not isHigh and anchorPrice < livePriceExtreme
+                    livePriceExtreme = anchorPrice
+                    livePriceExtremeTime = time[anchorScan]
+
+            if not na(anchorCvd)
+
+                if isHigh and anchorCvd > liveCvdExtreme
+                    liveCvdExtreme = anchorCvd
+
+                if not isHigh and anchorCvd < liveCvdExtreme
+                    liveCvdExtreme = anchorCvd
+
+    // Keep updating the running extremes after the HTF pivot.
+    if on and not na(liveAnchorRefTime) and time >= liveAnchorRefTime
+
+        chartPrice = isHigh ? high : low
+
+        if not na(chartPrice)
+
+            if isHigh and
+                (na(livePriceExtreme) or chartPrice > livePriceExtreme)
+
+                livePriceExtreme = chartPrice
+                livePriceExtremeTime = time
+
+            if not isHigh and
+                (na(livePriceExtreme) or chartPrice < livePriceExtreme)
+
+                livePriceExtreme = chartPrice
+                livePriceExtremeTime = time
+
+        if not na(lc)
+
+            if isHigh and
+                (na(liveCvdExtreme) or lc > liveCvdExtreme)
+
+                liveCvdExtreme = lc
+
+            if not isHigh and
+                (na(liveCvdExtreme) or lc < liveCvdExtreme)
+
+                liveCvdExtreme = lc
+
+    // Live HTF divergence remains temporary until the other side catches up
+    // or a later confirmed pivot replaces this reference.
+    if isLast and on and showLive and
+        not na(prevP) and
+        not na(liveReferenceCvd) and
+        not na(prevX) and
+        not na(prevT) and
+        not na(livePriceExtreme) and
+        not na(livePriceExtremeTime) and
+        not na(liveCvdExtreme) and
+        not na(la)
+
+        liveAgeOk =
+            lt >= prevT and
+            lt - prevT <= maxAge * dur
+
+        liveDiv = isHigh ?
+            (
+                livePriceExtreme > prevP + minSwingAtr * la and
+                liveCvdExtreme < liveReferenceCvd
+            ) :
+            (
+                livePriceExtreme < prevP - minSwingAtr * la and
+                liveCvdExtreme > liveReferenceCvd
+            )
+
+        if liveAgeOk and liveDiv and
+            clean(prevX, prevP, livePriceExtremeTime, livePriceExtreme, isHigh)
+
+            drawLive(
+                prevX, prevP,
+                livePriceExtremeTime, livePriceExtreme,
+                col,
+                '{tfName} CVD {kind} live',
+                livePriceExtreme, place, livePriceExtremeTime
+            )
+
+    fired
+
+// ---------------------------------------------------------------
+// TIMEFRAME 1
+// ---------------------------------------------------------------
+
+on1 = showHTF and use1
+
+pH1 = symbol(symA, tf1, pivotHigh(L, L))
+pL1 = symbol(symA, tf1, pivotLow(L, L))
+tH1 = symbol(symA, tf1, time[L])
+tL1 = symbol(symA, tf1, time[L])
+
+cH1 = symbol(symA, tf1, cum(volume * (2 * (close - low) / max(high - low, 0.00000001) - 1))[L])
+cL1 = symbol(symA, tf1, cum(volume * (2 * (close - low) / max(high - low, 0.00000001) - 1))[L])
+aH1 = symbol(symA, tf1, atr(atrLength)[L])
+aL1 = symbol(symA, tf1, atr(atrLength)[L])
+
+lAH1 = symbol(symA, tf1, high, live = true)
+lAL1 = symbol(symA, tf1, low, live = true)
+lCH1 = symbol(symA, tf1, cum(volume * (2 * (close - low) / max(high - low, 0.00000001) - 1)), live = true)
+lCL1 = symbol(symA, tf1, cum(volume * (2 * (close - low) / max(high - low, 0.00000001) - 1)), live = true)
+lATR1 = symbol(symA, tf1, atr(atrLength), live = true)
+dur1 = symbol(symA, tf1, time - time[1])
+lt1 = symbol(symA, tf1, time, live = true)
+
+f1a = side(true, pH1, tH1, cH1, aH1, lAH1, lCH1, lATR1, lAH1, dur1, lt1, tf1, bearColor, on1)
+f1b = side(false, pL1, tL1, cL1, aL1, lAL1, lCL1, lATR1, lAL1, dur1, lt1, tf1, bullColor, on1)
+
+alert(f1a or f1b, 'CVD Divergence: timeframe 1')
+
+// ---------------------------------------------------------------
+// TIMEFRAME 2
+// ---------------------------------------------------------------
+
+on2 = showHTF and use2
+
+pH2 = symbol(symA, tf2, pivotHigh(L, L))
+pL2 = symbol(symA, tf2, pivotLow(L, L))
+tH2 = symbol(symA, tf2, time[L])
+tL2 = symbol(symA, tf2, time[L])
+
+cH2 = symbol(symA, tf2, cum(volume * (2 * (close - low) / max(high - low, 0.00000001) - 1))[L])
+cL2 = symbol(symA, tf2, cum(volume * (2 * (close - low) / max(high - low, 0.00000001) - 1))[L])
+aH2 = symbol(symA, tf2, atr(atrLength)[L])
+aL2 = symbol(symA, tf2, atr(atrLength)[L])
+
+lAH2 = symbol(symA, tf2, high, live = true)
+lAL2 = symbol(symA, tf2, low, live = true)
+lCH2 = symbol(symA, tf2, cum(volume * (2 * (close - low) / max(high - low, 0.00000001) - 1)), live = true)
+lCL2 = symbol(symA, tf2, cum(volume * (2 * (close - low) / max(high - low, 0.00000001) - 1)), live = true)
+lATR2 = symbol(symA, tf2, atr(atrLength), live = true)
+dur2 = symbol(symA, tf2, time - time[1])
+lt2 = symbol(symA, tf2, time, live = true)
+
+f2a = side(true, pH2, tH2, cH2, aH2, lAH2, lCH2, lATR2, lAH2, dur2, lt2, tf2, bearColor, on2)
+f2b = side(false, pL2, tL2, cL2, aL2, lAL2, lCL2, lATR2, lAL2, dur2, lt2, tf2, bullColor, on2)
+
+alert(f2a or f2b, 'CVD Divergence: timeframe 2')
+
+// ---------------------------------------------------------------
+// TIMEFRAME 3
+// ---------------------------------------------------------------
+
+on3 = showHTF and use3
+
+pH3 = symbol(symA, tf3, pivotHigh(L, L))
+pL3 = symbol(symA, tf3, pivotLow(L, L))
+tH3 = symbol(symA, tf3, time[L])
+tL3 = symbol(symA, tf3, time[L])
+
+cH3 = symbol(symA, tf3, cum(volume * (2 * (close - low) / max(high - low, 0.00000001) - 1))[L])
+cL3 = symbol(symA, tf3, cum(volume * (2 * (close - low) / max(high - low, 0.00000001) - 1))[L])
+aH3 = symbol(symA, tf3, atr(atrLength)[L])
+aL3 = symbol(symA, tf3, atr(atrLength)[L])
+
+lAH3 = symbol(symA, tf3, high, live = true)
+lAL3 = symbol(symA, tf3, low, live = true)
+lCH3 = symbol(symA, tf3, cum(volume * (2 * (close - low) / max(high - low, 0.00000001) - 1)), live = true)
+lCL3 = symbol(symA, tf3, cum(volume * (2 * (close - low) / max(high - low, 0.00000001) - 1)), live = true)
+lATR3 = symbol(symA, tf3, atr(atrLength), live = true)
+dur3 = symbol(symA, tf3, time - time[1])
+lt3 = symbol(symA, tf3, time, live = true)
+
+f3a = side(true, pH3, tH3, cH3, aH3, lAH3, lCH3, lATR3, lAH3, dur3, lt3, tf3, bearColor, on3)
+f3b = side(false, pL3, tL3, cL3, aL3, lAL3, lCL3, lATR3, lAL3, dur3, lt3, tf3, bullColor, on3)
+
+alert(f3a or f3b, 'CVD Divergence: timeframe 3')
+
+// ---------------------------------------------------------------
+// GLOBAL LIMIT ENFORCEMENT - SAME AS SMT
+// Confirmed and active live drawings count together.
+// Oldest confirmed drawings are removed first.
+// ---------------------------------------------------------------
+
+for i = 0 to 249
+
+    totalDrawings = confirmedLines.size + liveLines.size
+
+    if totalDrawings > keepN
+
+        if confirmedLines.size > 0
+
+            oldLine = confirmedLines.shift()
+            oldLabel = confirmedLabels.shift()
+
+            if not na(oldLine)
+                remove(oldLine)
+
+            if not na(oldLabel)
+                remove(oldLabel)
+
+        else if liveLines.size > 0
+
+            oldLine = liveLines.shift()
+            oldLabel = liveLabels.shift()
+
+            if not na(oldLine)
+                remove(oldLine)
+
+            if not na(oldLabel)
+                remove(oldLabel)
