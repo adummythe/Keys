@@ -1,0 +1,5320 @@
+// Pravex Script v1
+// v16: OB / RB / BB / FVG / IFVG text is embedded in the zone box itself,
+// using the same native box text rendering as Sessions, aligned upper-right.
+// Monochrome fills retain the Session-matched fade formula; active zones stop at the current candle.
+ 
+indicator('SMC — Live Structure + EXH ABS + DOL Bias', overlay = true)
+ 
+//====================================================================
+// 1. ORIGINAL SMC SIGNAL SETTINGS
+//====================================================================
+ 
+swingLength = input(5, 'Swing Length', min = 2, max = 100, legend = false)
+setupBars = input(10, 'Setup Valid Bars', min = 1, max = 100, legend = false)
+ 
+emaFastLength = input(50, 'Fast EMA', min = 1, max = 500, legend = false)
+emaSlowLength = input(200, 'Slow EMA', min = 1, max = 1000, legend = false)
+rsiLength = input(14, 'RSI Length', min = 1, max = 100, legend = false)
+atrLength = input(14, 'ATR Length', min = 1, max = 100, legend = false)
+ 
+minScore = input(5, 'Minimum AI Score', min = 1, max = 9, legend = false)
+useVolume = input(true, 'Volume Filter', legend = false)
+ 
+useDisplacement = input(true, 'Use Displacement Score', legend = false)
+displacementATR = input(0.8, 'Displacement Body ATR', min = 0.1, max = 5, legend = false)
+ 
+usePremiumDiscount = input(true, 'Use Premium / Discount Score', legend = false)
+pdLength = input(50, 'Premium / Discount Range', min = 5, max = 500, legend = false)
+ 
+useOrderBlock = input(true, 'Use Order Block Retest Score', legend = false)
+obValidBars = input(20, 'OB Valid Bars', min = 1, max = 200, legend = false)
+ 
+showEMA = input(true, 'Show EMA', legend = false)
+showArrows = input(true, 'Show Signal Arrows', legend = false)
+ 
+bullArrowColor = input(green, 'Bullish Arrow Color', legend = false)
+bearArrowColor = input(red, 'Bearish Arrow Color', legend = false)
+ 
+arrowSize = input('m', 'Arrow Size',
+    options = ['xs', 's', 'm', 'l', 'xl'], legend = false)
+
+// One shared history setting for BUY and SELL signal arrows.
+// The selected limit is applied to each direction separately.
+arrowHistory = input(3, 'Recent BUY / SELL Arrows To Keep (each)',
+    min = 1, max = 100, group = 'Signal Markers', legend = false)
+ 
+showDashboard = input(true, 'Show Dashboard', legend = false)
+ 
+dashboardPosition = input('bottom left', 'Dashboard Position',
+    options = ['top right', 'top left', 'bottom right', 'bottom left'], legend = false)
+ 
+historySize = input(3, 'Recent Signal History',
+    min = 1, max = 20, legend = false)
+ 
+//====================================================================
+// 2. ORIGINAL INDICATORS
+//====================================================================
+ 
+emaFast = ema(close, emaFastLength)
+emaSlow = ema(close, emaSlowLength)
+ 
+rsiValue = rsi(close, rsiLength)
+atrValue = atr(atrLength)
+ 
+volumeAverage = sma(volume, 20)
+ 
+//====================================================================
+// 3. ORIGINAL SIGNAL STRUCTURE
+//====================================================================
+ 
+pivotHighValue = pivotHigh(swingLength, swingLength)
+pivotLowValue = pivotLow(swingLength, swingLength)
+ 
+keep swingHigh = na
+keep swingLow = na
+ 
+if not na(pivotHighValue)
+    swingHigh = pivotHighValue
+ 
+if not na(pivotLowValue)
+    swingLow = pivotLowValue
+ 
+//====================================================================
+// 4. ORIGINAL LIQUIDITY SWEEPS
+//====================================================================
+ 
+bullSweep = not na(swingLow) and low < swingLow and close > swingLow
+bearSweep = not na(swingHigh) and high > swingHigh and close < swingHigh
+ 
+recentBullSweep = barsSince(bullSweep) <= setupBars
+recentBearSweep = barsSince(bearSweep) <= setupBars
+ 
+//====================================================================
+// 5. ORIGINAL MSS
+//====================================================================
+ 
+bullMSS = not na(swingHigh) and crossUp(close, swingHigh)
+bearMSS = not na(swingLow) and crossDown(close, swingLow)
+ 
+//====================================================================
+// 6. ORIGINAL FVG
+//====================================================================
+ 
+bullFVG = low > high[2]
+bearFVG = high < low[2]
+ 
+//====================================================================
+// 7. ORIGINAL TREND AND RSI
+//====================================================================
+ 
+bullTrend = emaFast > emaSlow
+bearTrend = emaFast < emaSlow
+ 
+bullRSI = rsiValue > 50 and rsiValue < 75
+bearRSI = rsiValue < 50 and rsiValue > 25
+ 
+//====================================================================
+// 8. ORIGINAL VOLUME FILTER
+//====================================================================
+ 
+bullVolume = not useVolume or volume > volumeAverage
+bearVolume = not useVolume or volume > volumeAverage
+ 
+//====================================================================
+// 9. ORIGINAL DISPLACEMENT
+//====================================================================
+ 
+candleRange = high - low
+candleBody = abs(close - open)
+ 
+bullDisplacement =
+    close > open and
+    candleBody >= atrValue * displacementATR and
+    candleRange > 0 and
+    close >= low + candleRange * 0.75
+ 
+bearDisplacement =
+    close < open and
+    candleBody >= atrValue * displacementATR and
+    candleRange > 0 and
+    close <= high - candleRange * 0.75
+ 
+//====================================================================
+// 10. ORIGINAL PREMIUM / DISCOUNT
+//====================================================================
+ 
+rangeHigh = highest(high[1], pdLength)
+rangeLow = lowest(low[1], pdLength)
+rangeMid = (rangeHigh + rangeLow) / 2
+ 
+bullDiscount = not na(rangeMid) and close < rangeMid
+bearPremium = not na(rangeMid) and close > rangeMid
+ 
+//====================================================================
+// 11. ORIGINAL ORDER BLOCK DETECTION
+//====================================================================
+ 
+lastBearishHigh = valueWhen(close < open, high)
+lastBearishLow = valueWhen(close < open, low)
+ 
+lastBullishHigh = valueWhen(close > open, high)
+lastBullishLow = valueWhen(close > open, low)
+ 
+bullOBTop = valueWhen(bullDisplacement, lastBearishHigh)
+bullOBBottom = valueWhen(bullDisplacement, lastBearishLow)
+ 
+bearOBTop = valueWhen(bearDisplacement, lastBullishHigh)
+bearOBBottom = valueWhen(bearDisplacement, lastBullishLow)
+ 
+bullOBRecent =
+    barsSince(bullDisplacement) <= obValidBars and
+    not na(bullOBTop) and
+    not na(bullOBBottom)
+ 
+bearOBRecent =
+    barsSince(bearDisplacement) <= obValidBars and
+    not na(bearOBTop) and
+    not na(bearOBBottom)
+ 
+bullOBRetest =
+    bullOBRecent and
+    close <= bullOBTop and
+    close >= bullOBBottom
+ 
+bearOBRetest =
+    bearOBRecent and
+    close >= bearOBBottom and
+    close <= bearOBTop
+ 
+//====================================================================
+// 12. ORIGINAL SIX-POINT SCORING
+//====================================================================
+ 
+bullBaseScore =
+    (recentBullSweep ? 1 : 0) +
+    (bullMSS ? 1 : 0) +
+    (bullFVG ? 1 : 0) +
+    (bullTrend ? 1 : 0) +
+    (bullRSI ? 1 : 0) +
+    (bullVolume ? 1 : 0)
+ 
+bearBaseScore =
+    (recentBearSweep ? 1 : 0) +
+    (bearMSS ? 1 : 0) +
+    (bearFVG ? 1 : 0) +
+    (bearTrend ? 1 : 0) +
+    (bearRSI ? 1 : 0) +
+    (bearVolume ? 1 : 0)
+ 
+//====================================================================
+// 13. ORIGINAL ADDITIONAL SCORING
+//====================================================================
+ 
+bullExtraScore =
+    (useDisplacement and bullDisplacement ? 1 : 0) +
+    (usePremiumDiscount and bullDiscount ? 1 : 0) +
+    (useOrderBlock and bullOBRetest ? 1 : 0)
+ 
+bearExtraScore =
+    (useDisplacement and bearDisplacement ? 1 : 0) +
+    (usePremiumDiscount and bearPremium ? 1 : 0) +
+    (useOrderBlock and bearOBRetest ? 1 : 0)
+ 
+bullScore = bullBaseScore + bullExtraScore
+bearScore = bearBaseScore + bearExtraScore
+ 
+maxScore =
+    6 +
+    (useDisplacement ? 1 : 0) +
+    (usePremiumDiscount ? 1 : 0) +
+    (useOrderBlock ? 1 : 0)
+ 
+//====================================================================
+// 14. ORIGINAL SIGNAL CONDITIONS
+//====================================================================
+ 
+buyCondition =
+    bullScore >= minScore and
+    (recentBullSweep or bullMSS)
+ 
+sellCondition =
+    bearScore >= minScore and
+    (recentBearSweep or bearMSS)
+ 
+buySignal = becomes(buyCondition)
+sellSignal = becomes(sellCondition)
+ 
+//====================================================================
+// 15. ORIGINAL SIGNAL CLASSIFICATION
+//====================================================================
+ 
+buyEarly =
+    buySignal and
+    recentBullSweep and
+    bullDisplacement and
+    not bullMSS
+ 
+buyConfirmed =
+    buySignal and
+    recentBullSweep and
+    bullMSS
+ 
+buyContinuation =
+    buySignal and
+    bullMSS and
+    not recentBullSweep
+ 
+sellEarly =
+    sellSignal and
+    recentBearSweep and
+    bearDisplacement and
+    not bearMSS
+ 
+sellConfirmed =
+    sellSignal and
+    recentBearSweep and
+    bearMSS
+ 
+sellContinuation =
+    sellSignal and
+    bearMSS and
+    not recentBearSweep
+ 
+//====================================================================
+// 16. ORIGINAL RISK MANAGEMENT
+//====================================================================
+ 
+buySL = close - atrValue * 1.5
+buyTP1 = close + atrValue * 1.5
+buyTP2 = close + atrValue * 2.5
+buyTP3 = close + atrValue * 4.0
+ 
+sellSL = close + atrValue * 1.5
+sellTP1 = close - atrValue * 1.5
+sellTP2 = close - atrValue * 2.5
+sellTP3 = close - atrValue * 4.0
+ 
+//====================================================================
+// 17. EMA PLOTS
+//====================================================================
+ 
+line(showEMA ? emaFast : na, 'Fast EMA', aqua, legend = false)
+line(showEMA ? emaSlow : na, 'Slow EMA', orange, legend = false)
+ 
+//====================================================================
+// 18. ORIGINAL SIGNAL ARROWS
+//====================================================================
+ 
+mark(
+    showArrows and buySignal,
+    color = bullArrowColor,
+    shape = 'arrow',
+    place = 'below',
+    size = arrowSize,
+    name = 'BUY Arrow',
+    last = arrowHistory
+)
+ 
+mark(
+    showArrows and sellSignal,
+    color = bearArrowColor,
+    shape = 'arrow',
+    place = 'above',
+    size = arrowSize,
+    name = 'SELL Arrow',
+    last = arrowHistory
+)
+ 
+//====================================================================
+// 19. ORIGINAL SIGNAL HISTORY
+//====================================================================
+ 
+keep signalHistory = []
+ 
+if buySignal
+ 
+    signalHistory.unshift({
+        direction: 'BUY',
+        score: bullScore,
+        maxScore: maxScore,
+        type: buyConfirmed ? 'CONFIRMED' :
+              buyEarly ? 'EARLY' :
+              buyContinuation ? 'CONTINUATION' : 'MIXED',
+        entry: close,
+        sl: buySL,
+        tp1: buyTP1,
+        tp2: buyTP2,
+        tp3: buyTP3
+    })
+ 
+else if sellSignal
+ 
+    signalHistory.unshift({
+        direction: 'SELL',
+        score: bearScore,
+        maxScore: maxScore,
+        type: sellConfirmed ? 'CONFIRMED' :
+              sellEarly ? 'EARLY' :
+              sellContinuation ? 'CONTINUATION' : 'MIXED',
+        entry: close,
+        sl: sellSL,
+        tp1: sellTP1,
+        tp2: sellTP2,
+        tp3: sellTP3
+    })
+ 
+if signalHistory.size > historySize
+    signalHistory.pop()
+ 
+//====================================================================
+// 20. ORIGINAL DASHBOARD
+//====================================================================
+ 
+if showDashboard
+ 
+    dashboardRows = [
+        [
+            {text: 'SIGNAL', bold: true},
+            {text: 'TYPE', bold: true},
+            {text: 'SCORE', bold: true},
+            {text: 'ENTRY', bold: true},
+            {text: 'SL', bold: true},
+            {text: 'TP1', bold: true},
+            {text: 'TP2', bold: true},
+            {text: 'TP3', bold: true}
+        ]
+    ]
+ 
+    for signal in signalHistory
+ 
+        directionColor =
+            signal.direction == 'BUY' ?
+            bullArrowColor : bearArrowColor
+ 
+        dashboardRows.push([
+            {
+                text: signal.direction,
+                color: directionColor,
+                bold: true
+            },
+            signal.type,
+            text(signal.score) + '/' + text(signal.maxScore),
+            price(signal.entry),
+            price(signal.sl),
+            price(signal.tp1),
+            price(signal.tp2),
+            price(signal.tp3)
+        ])
+ 
+    if signalHistory.size == 0
+        dashboardRows.push([
+            'NO SIGNAL', '-', '-', '-', '-', '-', '-', '-'
+        ])
+ 
+    table(
+        dashboardPosition,
+        dashboardRows,
+        color = black,
+        textColor = white,
+        border = gray,
+        frame = gray,
+        size = 'xs'
+    )
+ 
+//====================================================================
+// 21. ORIGINAL ALERTS
+//====================================================================
+ 
+alert(
+    buySignal,
+    'ZIA NEXUS SMC BUY SIGNAL at {close}',
+    name = 'NEXUS BUY'
+)
+ 
+alert(
+    sellSignal,
+    'ZIA NEXUS SMC SELL SIGNAL at {close}',
+    name = 'NEXUS SELL'
+)
+ 
+//====================================================================
+// 22. LUXALGO-STYLE SMC VISUAL SETTINGS
+//====================================================================
+ 
+smcMode = input('Historical', 'SMC Display Mode',
+    options = ['Historical', 'Present'], group = 'SMC - General', legend = false)
+ 
+smcStyle = input('Colored', 'SMC Style',
+    options = ['Colored', 'Monochrome'], group = 'SMC - General', legend = false)
+ 
+smcShowTrendCandles = input(false, 'Color Candles By Internal Trend',
+    group = 'SMC - General', legend = false)
+ 
+// Visible historical drawing limit: 3 by default. Internal calculation buffers remain larger so HTF pivots and detections still work.
+smcHistoryCount = smcMode == 'Present' ? 1 : 3
+ 
+smcBullGreen = #089981
+smcBearRed = #F23645
+smcMonoBull = #b2b5be
+smcMonoBear = #5d606b
+ 
+//====================================================================
+// 22B. CONCEPT TIMEFRAME SETTINGS
+//====================================================================
+
+// 'chart' = use the active chart timeframe. Other values calculate the
+// concept on its selected timeframe while drawing on the current chart.
+// Each timeframe setting is grouped with the concept it controls.
+
+// Structure and EQH/EQL share this source timeframe. OBs have their own TF.
+smcStructTF = input.timeframe('chart', 'Structure / EQH-EQL TF',
+    group = 'SMC - Swing Structure')
+
+// Strong / Weak levels use an independent source timeframe.
+// Default: follow the active chart timeframe.
+smcStrongWeakTF = input.timeframe('chart', 'Strong / Weak High / Low TF',
+    group = 'SMC - Strong / Weak High / Low')
+
+// OB timeframe is separate from the structure-break timeframe.
+// DOL reuses this feed for its 4H major-structure context (default 240).
+obTF = input.timeframe('240', 'Order Block TF',
+    group = 'SMC - Order Blocks')
+
+// DOL reuses the breaker timeframe feed for its 1H delivery/liquidity context.
+breakerTF = input.timeframe('60', 'Breaker Block TF',
+    group = 'SMC - Breaker Blocks')
+
+rbTF = input.timeframe('60', 'Rejection Block TF',
+    group = 'SMC - Rejection Block')
+
+cisdTF = input.timeframe('60', 'CISD TF',
+    group = 'SMC - CISD')
+
+exhTF = input.timeframe('chart', 'EXH / ABS TF',
+    group = 'EXH / ABS')
+
+// Shared chart-history search limit used to map HTF objects onto chart bars.
+smcTfScan = input(2000, 'Max Chart Bars To Map Higher-TF Points',
+    min = 200, max = 20000, group = 'SMC - General', legend = false)
+ 
+smcStoreCap = 800
+ 
+//====================================================================
+// 23. INTERNAL STRUCTURE SETTINGS
+//====================================================================
+ 
+smcShowInternal = input(true, 'Show Internal Structure',
+    group = 'SMC - Internal Structure', legend = false)
+ 
+smcInternalBullMode = input('All', 'Bullish Structure',
+    options = ['All', 'BOS', 'CHoCH'], group = 'SMC - Internal Structure', legend = false)
+ 
+smcInternalBearMode = input('All', 'Bearish Structure',
+    options = ['All', 'BOS', 'CHoCH'], group = 'SMC - Internal Structure', legend = false)
+ 
+smcInternalBullInputColor = input(#089981, 'Internal Bullish Color',
+    group = 'SMC - Internal Structure', legend = false)
+ 
+smcInternalBearInputColor = input(#F23645, 'Internal Bearish Color',
+    group = 'SMC - Internal Structure', legend = false)
+ 
+smcInternalFilter = input(false, 'Internal Candle Direction Filter',
+    group = 'SMC - Internal Structure', legend = false)
+ 
+smcInternalSize = input('xs', 'Internal Label Size',
+    options = ['xs', 's', 'm'], group = 'SMC - Internal Structure', legend = false)
+ 
+smcInternalLength = input(5, 'Internal Swing Left Bars',
+    min = 2, max = 30, group = 'SMC - Internal Structure', legend = false)
+ 
+smcInternalRightBars = input(1, 'Internal Confirmation Bars',
+    min = 1, max = 10, group = 'SMC - Internal Structure', legend = false)
+ 
+//====================================================================
+// 24. SWING STRUCTURE SETTINGS
+//====================================================================
+ 
+smcShowSwingStructure = input(true, 'Show Swing Structure',
+    group = 'SMC - Swing Structure', legend = false)
+ 
+smcSwingBullMode = input('All', 'Bullish Structure',
+    options = ['All', 'BOS', 'CHoCH'], group = 'SMC - Swing Structure', legend = false)
+ 
+smcSwingBearMode = input('All', 'Bearish Structure',
+    options = ['All', 'BOS', 'CHoCH'], group = 'SMC - Swing Structure', legend = false)
+ 
+smcSwingBullInputColor = input(#089981, 'Swing Bullish Color',
+    group = 'SMC - Swing Structure', legend = false)
+ 
+smcSwingBearInputColor = input(#F23645, 'Swing Bearish Color',
+    group = 'SMC - Swing Structure', legend = false)
+ 
+smcSwingSize = input('s', 'Swing Label Size',
+    options = ['xs', 's', 'm'], group = 'SMC - Swing Structure', legend = false)
+ 
+smcSwingLength = input(50, 'Swing Left Bars',
+    min = 10, max = 300, group = 'SMC - Swing Structure', legend = false)
+ 
+smcSwingRightBars = input(2, 'Swing Confirmation Bars',
+    min = 1, max = 20, group = 'SMC - Swing Structure', legend = false)
+ 
+smcShowSwingPoints = input(false, 'Show HH / HL / LH / LL',
+    group = 'SMC - Swing Structure', legend = false)
+ 
+smcShowBrokenHistory = input(true, 'Keep Swept / Broken Levels',
+    group = 'SMC - Swing Structure', legend = false)
+
+// Strong / Weak High / Low has independent visibility, timeframe,
+// swing sensitivity, colors, and drawing controls.
+smcShowStrongHigh = input(true, 'Show Strong High',
+    group = 'SMC - Strong / Weak High / Low', legend = false)
+smcShowWeakHigh = input(true, 'Show Weak High',
+    group = 'SMC - Strong / Weak High / Low', legend = false)
+smcShowStrongLow = input(true, 'Show Strong Low',
+    group = 'SMC - Strong / Weak High / Low', legend = false)
+smcShowWeakLow = input(true, 'Show Weak Low',
+    group = 'SMC - Strong / Weak High / Low', legend = false)
+
+smcStrongWeakSwingLength = input(50, 'Swing Left Bars',
+    min = 2, max = 300, group = 'SMC - Strong / Weak High / Low', legend = false)
+smcStrongWeakRightBars = input(2, 'Confirmation Bars',
+    min = 1, max = 20, group = 'SMC - Strong / Weak High / Low', legend = false)
+smcStrongWeakLineWidth = input(1, 'Line Width',
+    min = 1, max = 4, group = 'SMC - Strong / Weak High / Low', legend = false)
+smcStrongWeakLabelSize = input('xs', 'Label Size',
+    options = ['xs', 's', 'm'], group = 'SMC - Strong / Weak High / Low', legend = false)
+
+smcStrongHighColor = input(#F23645, 'Strong High Color',
+    group = 'SMC - Strong / Weak High / Low', legend = false)
+smcWeakHighColor = input(#F77C80, 'Weak High Color',
+    group = 'SMC - Strong / Weak High / Low', legend = false)
+smcStrongLowColor = input(#089981, 'Strong Low Color',
+    group = 'SMC - Strong / Weak High / Low', legend = false)
+smcWeakLowColor = input(#00A88F, 'Weak Low Color',
+    group = 'SMC - Strong / Weak High / Low', legend = false)
+
+smcShowDevelopingHigh = input(true, 'Show Developing High',
+    group = 'SMC - Strong / Weak High / Low', legend = false)
+smcShowDevelopingLow = input(true, 'Show Developing Low',
+    group = 'SMC - Strong / Weak High / Low', legend = false)
+smcBrokenColor = input(#858B94, 'Swept / Broken History Color',
+    group = 'SMC - Swing Structure', legend = false)
+ 
+//====================================================================
+// 25. ORDER BLOCK SETTINGS
+//====================================================================
+ 
+smcShowInternalOB = input(true, 'Internal Order Blocks',
+    group = 'SMC - Order Blocks', legend = false)
+ 
+smcInternalOBCount = input(3, 'Internal OBs To Keep',
+    min = 1, max = 20, group = 'SMC - Order Blocks', legend = false)
+ 
+smcShowSwingOB = input(false, 'Swing Order Blocks',
+    group = 'SMC - Order Blocks', legend = false)
+ 
+smcSwingOBCount = input(3, 'Swing OBs To Keep',
+    min = 1, max = 20, group = 'SMC - Order Blocks', legend = false)
+ 
+smcOBMitigation = input('High/Low', 'OB Mitigation Source',
+    options = ['Close', 'High/Low'], group = 'SMC - Order Blocks', legend = false)
+ 
+smcOBScan = input(100, 'Maximum OB Search Bars (OB TF bars)',
+    min = 5, max = 500, group = 'SMC - Order Blocks', legend = false)
+ 
+obZoneMode = input('Full Candle', 'OB Zone Range',
+    options = ['Full Candle', 'Body Only'], group = 'SMC - Order Blocks', legend = false)
+ 
+obMinSizeATR = input(0.0, 'Minimum OB Size (ATR, 0 = off)',
+    min = 0, max = 5, step = 0.1, group = 'SMC - Order Blocks', legend = false)
+ 
+// Off = draw immediately.
+// Highlight = draw faded, upgrade to solid + check mark on CISD.
+// Require CISD = hidden until a CISD confirms it.
+obConfirmMode = input('Off', 'CISD Confirmation',
+    options = ['Off', 'Highlight', 'Require CISD'], group = 'SMC - Order Blocks', legend = false)
+ 
+obShowLabel = input(true, 'Show OB Label',
+    group = 'SMC - Order Blocks', legend = false)
+ 
+smcInternalBullOBColor = input(#3179f5, 'Internal Bullish OB',
+    group = 'SMC - Order Blocks', legend = false)
+ 
+smcInternalBearOBColor = input(#f77c80, 'Internal Bearish OB',
+    group = 'SMC - Order Blocks', legend = false)
+ 
+smcSwingBullOBColor = input(#1848cc, 'Swing Bullish OB',
+    group = 'SMC - Order Blocks', legend = false)
+ 
+smcSwingBearOBColor = input(#b22833, 'Swing Bearish OB',
+    group = 'SMC - Order Blocks', legend = false)
+
+//====================================================================
+// 25B. BREAKER BLOCK SETTINGS
+//====================================================================
+
+smcShowBreakerBlocks = input(true, 'Show Breaker Blocks',
+    group = 'SMC - Breaker Blocks', legend = false)
+
+// Internal structure creates many more candidate OBs. Swing-only is the
+// cleaner default; Internal and Both remain available when desired.
+smcBreakerSourceMode = input('Swing', 'Breaker OB Source',
+    options = ['Swing', 'Internal', 'Both'], group = 'SMC - Breaker Blocks', legend = false)
+
+smcBreakerKeepCount = input(3, 'Breaker Blocks To Keep',
+    min = 1, max = 20, group = 'SMC - Breaker Blocks', legend = false)
+
+smcBreakerSuppressOverlap = input(true, 'Suppress Overlapping Breakers',
+    group = 'SMC - Breaker Blocks', legend = false)
+
+smcBreakerOverlapThreshold = input(0.5, 'Overlap Threshold Of Smaller Zone',
+    min = 0.1, max = 1.0, step = 0.05, group = 'SMC - Breaker Blocks', legend = false)
+
+smcBreakerBreakMode = input('Close', 'OB Break Confirmation',
+    options = ['Close', 'Wick'], group = 'SMC - Breaker Blocks', legend = false)
+
+smcBreakerMitigation = input('Close', 'Breaker Invalidation',
+    options = ['Close', 'High/Low'], group = 'SMC - Breaker Blocks', legend = false)
+
+smcBreakerShowLabel = input(true, 'Show Breaker Label',
+    group = 'SMC - Breaker Blocks', legend = false)
+
+smcBullBreakerColor = input(#089981, 'Bullish Breaker',
+    group = 'SMC - Breaker Blocks', legend = false)
+
+smcBearBreakerColor = input(#F23645, 'Bearish Breaker',
+    group = 'SMC - Breaker Blocks', legend = false)
+ 
+//====================================================================
+// 26. EQUAL HIGH / LOW SETTINGS
+//====================================================================
+ 
+smcShowEqual = input(true, 'Show Equal High / Low',
+    group = 'SMC - Equal Highs / Lows', legend = false)
+ 
+smcEqualLength = input(3, 'Pivot Confirmation Bars',
+    min = 1, max = 20, group = 'SMC - Equal Highs / Lows', legend = false)
+ 
+smcEqualThreshold = input(0.1, 'ATR Threshold',
+    min = 0, max = 0.5, step = 0.1, group = 'SMC - Equal Highs / Lows', legend = false)
+ 
+smcEqualSize = input('xs', 'Equal High / Low Label Size',
+    options = ['xs', 's', 'm'], group = 'SMC - Equal Highs / Lows', legend = false)
+ 
+//====================================================================
+// 27. FVG / IFVG SETTINGS
+//====================================================================
+
+// One visibility switch controls both regular FVGs and inverse FVGs.
+smcShowFVGIFVG = input(true, 'Show FVG / IFVG',
+    group = 'SMC - Fair Value Gaps', legend = false)
+
+smcShowFVGIFVGLabels = input(true, 'Show FVG / IFVG Text Labels',
+    group = 'SMC - Fair Value Gaps', legend = false)
+
+smcFVGAutoThreshold = input(true, 'Use Minimum Gap Filter',
+    group = 'SMC - Fair Value Gaps', legend = false)
+
+smcFVGMinATR = input(0.05, 'Minimum Gap Size (ATR)',
+    min = 0, max = 2, step = 0.05, group = 'SMC - Fair Value Gaps', legend = false)
+
+// Default source timeframe is 15 minutes. A 15M gap is calculated from 15M data
+// and should also display on lower chart timeframes such as 5M.
+smcFVGTimeframe = input.timeframe('15', 'FVG / IFVG Timeframe',
+    group = 'SMC - Fair Value Gaps')
+
+// One shared history limit is used by both FVG and IFVG collections.
+// The limit applies separately to each type; colors remain independent.
+smcFVGIFVGKeepCount = input(3, 'FVG / IFVGs To Keep (each)',
+    min = 1, max = 50, group = 'SMC - Fair Value Gaps', legend = false)
+
+smcFVGBullInputColor = input(#00a86b, 'Bullish FVG',
+    group = 'SMC - Fair Value Gaps', legend = false)
+
+smcFVGBearInputColor = input(#e34252, 'Bearish FVG',
+    group = 'SMC - Fair Value Gaps', legend = false)
+
+smcIFVGBullInputColor = input(#2196f3, 'Bullish IFVG',
+    group = 'SMC - Fair Value Gaps', legend = false)
+
+smcIFVGBearInputColor = input(#ff9800, 'Bearish IFVG',
+    group = 'SMC - Fair Value Gaps', legend = false)
+
+// Each displayed FVG / IFVG has one 50% midpoint line.
+
+// Active zone labels are anchored directly above each zone's right edge.
+// They do not project into future bars beyond the box endpoint.
+
+// This toggle affects only OB / RB / BB / FVG / IFVG boxes and their labels.
+// Fill, border, and midpoint transparency can be tuned below.
+// It is independent from the broader SMC Style setting above.
+smcMonochromeZones = input(true, 'Monochrome Zone Boxes + Labels',
+    group = 'SMC - Display', legend = false)
+
+// Match the Sessions box-fill formula exactly: the user's transparency
+// setting is inverted before it is passed to fade(). Default matches Sessions (88).
+smcMonochromeZoneFillTransparency = input(88, 'Monochrome Zone Fill Transparency',
+    min = 0, max = 100, group = 'SMC - Display', legend = false)
+smcMonochromeZoneBorderTransparency = input(22, 'Monochrome Zone Border Transparency',
+    min = 0, max = 80, group = 'SMC - Display', legend = false)
+smcMonochromeMidpointTransparency = input(68, 'Monochrome FVG Midpoint Transparency',
+    min = 20, max = 95, group = 'SMC - Display', legend = false)
+ 
+//====================================================================
+// 29. PREMIUM / DISCOUNT SETTINGS
+//====================================================================
+ 
+smcShowPremiumDiscount = input(false, 'Show Premium / Discount Zones',
+    group = 'SMC - Premium / Discount', legend = false)
+ 
+smcPremiumColor = input(#F23645, 'Premium Zone',
+    group = 'SMC - Premium / Discount', legend = false)
+ 
+smcEquilibriumColor = input(#878b94, 'Equilibrium Zone',
+    group = 'SMC - Premium / Discount', legend = false)
+ 
+smcDiscountColor = input(#089981, 'Discount Zone',
+    group = 'SMC - Premium / Discount', legend = false)
+ 
+smcZoneLookback = input(100, 'Zone Display Width (Bars)',
+    min = 20, max = 500, group = 'SMC - Premium / Discount', legend = false)
+ 
+//====================================================================
+// 30. PERSISTENT SMC STATE
+//====================================================================
+ 
+// Active confirmed swing levels.
+keep smcSwingHigh = na
+keep smcSwingLow = na
+keep smcSwingHighIndex = na
+keep smcSwingLowIndex = na
+keep smcSwingHighTime = na
+keep smcSwingLowTime = na
+ 
+keep smcPriorSwingHigh = na
+keep smcPriorSwingLow = na
+ 
+keep smcLastConfirmedSwingHigh = na
+keep smcLastConfirmedSwingLow = na
+ 
+keep smcLastSwingHighPivotIndex = na
+keep smcLastSwingLowPivotIndex = na
+ 
+// Once swept, an old swing cannot remain active.
+keep smcSwingHighBroken = false
+keep smcSwingLowBroken = false
+keep smcSwingHighSwept = false
+keep smcSwingLowSwept = false
+ 
+keep smcSwingBias = 0
+
+// Independent Strong / Weak High / Low structure state.
+keep smcSWHigh = na
+keep smcSWLow = na
+keep smcSWHighIndex = na
+keep smcSWLowIndex = na
+keep smcSWHighTime = na
+keep smcSWLowTime = na
+keep smcSWLastHighPivotIndex = na
+keep smcSWLastLowPivotIndex = na
+keep smcSWHighBroken = false
+keep smcSWLowBroken = false
+keep smcSWHighSwept = false
+keep smcSWLowSwept = false
+keep smcSWBias = 0
+keep smcSWDevelopingHigh = na
+keep smcSWDevelopingLow = na
+keep smcSWDevelopingHighIndex = na
+keep smcSWDevelopingLowIndex = na
+ 
+// Developing extremes after old liquidity is taken.
+keep smcDevelopingHigh = na
+keep smcDevelopingLow = na
+keep smcDevelopingHighIndex = na
+keep smcDevelopingLowIndex = na
+ 
+// Internal structure.
+keep smcInternalHigh = na
+keep smcInternalLow = na
+keep smcInternalHighIndex = na
+keep smcInternalLowIndex = na
+keep smcInternalHighTime = na
+keep smcInternalLowTime = na
+keep smcInternalHighBroken = false
+keep smcInternalLowBroken = false
+keep smcInternalBias = 0
+ 
+// Equal highs / lows.
+keep smcLastEqualHigh = na
+keep smcLastEqualLow = na
+keep smcLastEqualHighIndex = na
+keep smcLastEqualLowIndex = na
+ 
+// Zone storage.
+keep smcInternalOBZones = []
+keep smcSwingOBZones = []
+keep smcBreakerSourceZones = []
+keep smcBreakerZones = []
+keep smcFVGZones = []
+keep smcIFVGZones = []
+keep smcRightZoneDrawingHandles = []
+ 
+// Completed-bar store for the structure timeframe (newest bar first).
+keep smcSH = []
+keep smcSL = []
+keep smcSC = []
+keep smcST = []
+
+// Completed-bar store dedicated to Strong / Weak High / Low.
+keep smcSWH = []
+keep smcSWL = []
+keep smcSWC = []
+keep smcSWT = []
+ 
+// Completed-bar store for the order block timeframe (newest bar first).
+keep smcObO = []
+keep smcObH = []
+keep smcObL = []
+keep smcObC = []
+keep smcObT = []
+ 
+// Current active drawing handles.
+keep smcStrongHighLineHandle = na
+keep smcStrongLowLineHandle = na
+keep smcStrongHighLabelHandle = na
+keep smcStrongLowLabelHandle = na
+
+// Developing extremes have separate handles. They must not overwrite the
+// live Strong / Weak High / Low handles above.
+keep smcDevelopingHighLineHandle = na
+keep smcDevelopingLowLineHandle = na
+keep smcDevelopingHighLabelHandle = na
+keep smcDevelopingLowLabelHandle = na
+ 
+//====================================================================
+// 31. SMC DRAWING AND ZONE HELPERS
+//====================================================================
+ 
+ 
+// Adds a value to the front of a store and trims the oldest.
+smcPushValue(arr, value, cap) =>
+ 
+    arr.unshift(value)
+ 
+    if arr.size > cap
+        arr.pop()
+ 
+    arr.size
+ 
+// Maps a higher-timeframe bar time back to the chart bar index.
+smcBarIndexAt(targetTime, maxScan) =>
+ 
+    found = na
+ 
+    if not na(targetTime)
+ 
+        scanLimit = min(maxScan, index)
+ 
+        for scanIndex = 0 to scanLimit
+ 
+            if na(found) and time[scanIndex] <= targetTime
+                found = index - scanIndex
+ 
+    found
+ 
+// Pivot high / low inside a completed-bar store (newest first).
+smcStorePivotHigh(arr, leftBars, rightBars, evt) =>
+ 
+    result = na
+ 
+    if evt and arr.size >= leftBars + rightBars + 1
+ 
+        candidate = arr[rightBars]
+        isPivot = true
+ 
+        for rightScan = 0 to rightBars - 1
+            if arr[rightScan] >= candidate
+                isPivot = false
+ 
+        for leftScan = rightBars + 1 to rightBars + leftBars
+            if arr[leftScan] > candidate
+                isPivot = false
+ 
+        if isPivot
+            result = candidate
+ 
+    result
+ 
+smcStorePivotLow(arr, leftBars, rightBars, evt) =>
+ 
+    result = na
+ 
+    if evt and arr.size >= leftBars + rightBars + 1
+ 
+        candidate = arr[rightBars]
+        isPivot = true
+ 
+        for rightScan = 0 to rightBars - 1
+            if arr[rightScan] <= candidate
+                isPivot = false
+ 
+        for leftScan = rightBars + 1 to rightBars + leftBars
+            if arr[leftScan] < candidate
+                isPivot = false
+ 
+        if isPivot
+            result = candidate
+ 
+    result
+ 
+// Average true range over completed bars in a store.
+smcStoreATR(aHigh, aLow, aClose, length, offset) =>
+ 
+    result = na
+ 
+    if aHigh.size >= offset + length + 1
+ 
+        total = 0
+ 
+        for scanPos = offset to offset + length - 1
+ 
+            trueRange = max(
+                aHigh[scanPos] - aLow[scanPos],
+                max(
+                    abs(aHigh[scanPos] - aClose[scanPos + 1]),
+                    abs(aLow[scanPos] - aClose[scanPos + 1])
+                )
+            )
+ 
+            total = total + trueRange
+ 
+        result = total / length
+ 
+    result
+ 
+smcStoreAvg(arr, length) =>
+ 
+    result = na
+ 
+    if arr.size >= length
+ 
+        total = 0
+ 
+        for scanPos = 0 to length - 1
+            total = total + arr[scanPos]
+ 
+        result = total / length
+ 
+    result
+ 
+// Generic zone engine used by order blocks and rejection blocks.
+// confirmMode: 'Off' | 'Highlight' | 'Require CISD'
+smcAddZone(zones, leftBar, topPrice, bottomPrice, direction, zoneColor, maxCount, zoneText, confirmMode, withLabel) =>
+ 
+    isConfirmed = confirmMode == 'Off'
+    drawNow = confirmMode != 'Require CISD'
+ 
+    // Zone geometry is rendered by the live right-edge drawing pass.
+    // No right-extension is used: each active box ends at the current chart bar.
+    zoneDrawing = na
+    zoneTag = na
+    zoneFillFade = isConfirmed ? 18 : 10
+    zoneBorderFade = isConfirmed ? 28 : 25
+
+    // Text is rendered by the live right-edge label pass, not at leftBar.
+    // This keeps active zone names away from the candles.
+ 
+    zones.unshift({
+        top: topPrice,
+        bottom: bottomPrice,
+        bias: direction,
+        drawing: zoneDrawing,
+        tag: zoneTag,
+        color: zoneColor,
+        left: leftBar,
+        text: zoneText,
+        labeled: withLabel,
+        confirmed: isConfirmed,
+        visible: drawNow,
+        fillFade: zoneFillFade,
+        borderFade: zoneBorderFade
+    })
+ 
+    if zones.size > maxCount
+ 
+        oldestZone = zones.pop()
+ 
+        if not na(oldestZone.drawing)
+            remove(oldestZone.drawing)
+ 
+        if not na(oldestZone.tag)
+            remove(oldestZone.tag)
+ 
+    zones.size
+ 
+smcPruneZone(zones, mitigationMode) =>
+ 
+    if zones.size > 0
+ 
+        for zoneIndex = zones.size - 1 to 0
+ 
+            zone = zones[zoneIndex]
+ 
+            bullInvalid =
+                zone.bias == 1 and
+                (mitigationMode == 'Close' ? close < zone.bottom : low < zone.bottom)
+ 
+            bearInvalid =
+                zone.bias == -1 and
+                (mitigationMode == 'Close' ? close > zone.top : high > zone.top)
+ 
+            if bullInvalid or bearInvalid
+ 
+                if not na(zone.drawing)
+                    remove(zone.drawing)
+ 
+                if not na(zone.tag)
+                    remove(zone.tag)
+ 
+                zones.remove(zoneIndex)
+ 
+    zones.size
+ 
+// A CISD confirms every still-valid, unconfirmed zone of the same
+// direction. With needTouch, price must have traded into the zone
+// during the delivery run that led to the CISD (runExtreme is that
+// run's low for bullish CISD, high for bearish CISD).
+smcConfirmZones(zones, direction, runExtreme, needTouch) =>
+ 
+    promoted = []
+ 
+    if zones.size > 0
+ 
+        for zoneIndex = zones.size - 1 to 0
+ 
+            zone = zones[zoneIndex]
+ 
+            touchOk =
+                not needTouch or
+                (
+                    not na(runExtreme) and
+                    (direction == 1 ? runExtreme <= zone.top : runExtreme >= zone.bottom)
+                )
+ 
+            if not zone.confirmed and zone.bias == direction and touchOk
+ 
+                if not na(zone.drawing)
+                    remove(zone.drawing)
+ 
+                if not na(zone.tag)
+                    remove(zone.tag)
+ 
+                // The promoted box is redrawn by the shared right-edge
+                // renderer and ends at the current price candle.
+                newDrawing = na
+                newTag = na
+ 
+                promoted.unshift({
+                    top: zone.top,
+                    bottom: zone.bottom,
+                    bias: zone.bias,
+                    drawing: newDrawing,
+                    tag: newTag,
+                    color: zone.color,
+                    left: zone.left,
+                    text: zone.text,
+                    labeled: zone.labeled,
+                    confirmed: true,
+                    visible: true,
+                    fillFade: 28,
+                    borderFade: 60
+                })
+ 
+                zones.remove(zoneIndex)
+ 
+        for promotedZone in promoted
+            zones.unshift(promotedZone)
+ 
+    zones.size
+ 
+smcObSizeOK(aHigh, aLow, aClose, topPrice, bottomPrice, minAtr) =>
+ 
+    obAtr = smcStoreATR(aHigh, aLow, aClose, 14, 0)
+ 
+    minAtr <= 0 or
+    (not na(obAtr) and topPrice - bottomPrice >= obAtr * minAtr)
+
+// Keeps the original OB geometry independently of ordinary OB cleanup.
+// A bullish OB can become a bearish breaker; a bearish OB can become a
+// bullish breaker after a completed breaker-timeframe candle breaks it.
+smcAddBreakerSource(zones, leftBar, leftTime, topPrice, bottomPrice, direction, maxCount) =>
+
+    alreadyStored = false
+
+    if zones.size > 0
+        for sourceIndex = 0 to zones.size - 1
+            oldSource = zones[sourceIndex]
+            sameSource =
+                oldSource.leftTime == leftTime and
+                oldSource.bias == direction and
+                oldSource.top == topPrice and
+                oldSource.bottom == bottomPrice
+
+            if sameSource
+                alreadyStored = true
+
+    if not alreadyStored
+        zones.unshift({
+            top: topPrice,
+            bottom: bottomPrice,
+            bias: direction,
+            left: leftBar,
+            leftTime: leftTime,
+            createdAt: time
+        })
+
+        if zones.size > maxCount
+            zones.pop()
+
+    zones.size
+
+// Adds a converted order block as a separate breaker zone. Similar same-
+// direction zones are suppressed so repeated internal/swing discoveries do
+// not stack several boxes over essentially the same price area.
+smcAddBreakerZone(zones, leftBar, topPrice, bottomPrice, direction, zoneColor, maxCount, withLabel, suppressOverlap, overlapThreshold) =>
+
+    duplicateOrOverlap = false
+    newWidth = max(topPrice - bottomPrice, 0)
+
+    if suppressOverlap and zones.size > 0 and newWidth > 0
+        for zoneIndex = 0 to zones.size - 1
+            oldZone = zones[zoneIndex]
+            oldWidth = max(oldZone.top - oldZone.bottom, 0)
+            overlapSize = max(0, min(topPrice, oldZone.top) - max(bottomPrice, oldZone.bottom))
+            smallerWidth = min(newWidth, oldWidth)
+            overlapRatio = smallerWidth > 0 ? overlapSize / smallerWidth : 0
+
+            if oldZone.bias == direction and overlapRatio >= overlapThreshold
+                duplicateOrOverlap = true
+
+    if not duplicateOrOverlap
+        // Breaker geometry is rendered at the current right edge and
+        // stops at the current price candle instead of extending indefinitely.
+        zoneDrawing = na
+        zoneTag = na
+        zoneText = direction == 1 ? 'Bullish BB' : 'Bearish BB'
+
+        // Breaker text is rendered at the current right edge with other zones.
+        zones.unshift({
+            top: topPrice,
+            bottom: bottomPrice,
+            bias: direction,
+            drawing: zoneDrawing,
+            tag: zoneTag,
+            color: zoneColor,
+            left: leftBar,
+            text: direction == 1 ? 'Bullish BB' : 'Bearish BB',
+            labeled: withLabel,
+            confirmed: true,
+            visible: true,
+            fillFade: 18,
+            borderFade: 28
+        })
+
+        if zones.size > maxCount
+            oldestZone = zones.pop()
+            if not na(oldestZone.drawing)
+                remove(oldestZone.drawing)
+            if not na(oldestZone.tag)
+                remove(oldestZone.tag)
+
+    zones.size
+
+// Breaker invalidation is evaluated only on completed breaker-TF candles.
+smcPruneBreakerZones(zones, mitigationMode, eventHigh, eventLow, eventClose) =>
+
+    if zones.size > 0
+        for zoneIndex = zones.size - 1 to 0
+            zone = zones[zoneIndex]
+
+            bullInvalid =
+                zone.bias == 1 and
+                (mitigationMode == 'Close' ? eventClose < zone.bottom : eventLow < zone.bottom)
+
+            bearInvalid =
+                zone.bias == -1 and
+                (mitigationMode == 'Close' ? eventClose > zone.top : eventHigh > zone.top)
+
+            if bullInvalid or bearInvalid
+                if not na(zone.drawing)
+                    remove(zone.drawing)
+                if not na(zone.tag)
+                    remove(zone.tag)
+                zones.remove(zoneIndex)
+
+    zones.size
+ 
+// Order block search over completed order-block-timeframe bars.
+smcFindBullOBStore(aHigh, aLow, aOpen, aClose, aTime, startTime, maxBars, bodyMode) =>
+ 
+    foundTop = na
+    foundBottom = na
+    foundLeftTime = na
+    lowestLow = na
+ 
+    lastPos = min(aHigh.size - 1, maxBars)
+ 
+    if not na(startTime) and lastPos >= 0
+ 
+        for scanPos = 0 to lastPos
+ 
+            if aTime[scanPos] >= startTime
+ 
+                if na(lowestLow) or aLow[scanPos] < lowestLow
+ 
+                    lowestLow = aLow[scanPos]
+                    foundTop = bodyMode ? max(aOpen[scanPos], aClose[scanPos]) : aHigh[scanPos]
+                    foundBottom = bodyMode ? min(aOpen[scanPos], aClose[scanPos]) : aLow[scanPos]
+                    foundLeftTime = aTime[scanPos]
+ 
+    [foundTop, foundBottom, foundLeftTime]
+ 
+smcFindBearOBStore(aHigh, aLow, aOpen, aClose, aTime, startTime, maxBars, bodyMode) =>
+ 
+    foundTop = na
+    foundBottom = na
+    foundLeftTime = na
+    highestHigh = na
+ 
+    lastPos = min(aHigh.size - 1, maxBars)
+ 
+    if not na(startTime) and lastPos >= 0
+ 
+        for scanPos = 0 to lastPos
+ 
+            if aTime[scanPos] >= startTime
+ 
+                if na(highestHigh) or aHigh[scanPos] > highestHigh
+ 
+                    highestHigh = aHigh[scanPos]
+                    foundTop = bodyMode ? max(aOpen[scanPos], aClose[scanPos]) : aHigh[scanPos]
+                    foundBottom = bodyMode ? min(aOpen[scanPos], aClose[scanPos]) : aLow[scanPos]
+                    foundLeftTime = aTime[scanPos]
+ 
+    [foundTop, foundBottom, foundLeftTime]
+ 
+// Removes the FVG / IFVG zone and its 50% midpoint line.
+smcRemoveFVGDrawings(gap) =>
+
+    if not na(gap.drawing)
+        remove(gap.drawing)
+
+    if not na(gap.midpoint)
+        remove(gap.midpoint)
+
+    true
+
+// FVG / IFVG drawings are rebuilt by the shared live renderer.
+// Their box and 50% midpoint line stop at the current chart candle.
+smcCreateFVGDrawings(leftTime, rightTime, topPrice, bottomPrice, direction, zoneColor) =>
+
+    [na, na]
+
+smcAddFVG(zones, leftTime, rightTime, topPrice, bottomPrice, direction, zoneColor, maxCount, showDrawing) =>
+
+    gapDrawing = na
+    midpointDrawing = na
+
+    if showDrawing
+        [gapDrawing, midpointDrawing] =
+            smcCreateFVGDrawings(
+                leftTime,
+                rightTime,
+                topPrice,
+                bottomPrice,
+                direction,
+                zoneColor
+            )
+
+    zones.unshift({
+        leftTime: leftTime,
+        top: topPrice,
+        bottom: bottomPrice,
+        bias: direction,
+        drawing: gapDrawing,
+        midpoint: midpointDrawing,
+        color: zoneColor
+    })
+
+    if zones.size > maxCount
+
+        oldestGap = zones.pop()
+        smcRemoveFVGDrawings(oldestGap)
+
+    zones.size
+
+// A completed candle closing through an FVG's far edge turns it into an IFVG.
+// A wick-only fill removes the regular FVG without promoting it.
+smcPruneFVG(zones, inverseZones) =>
+
+    if zones.size > 0
+
+        for gapIndex = zones.size - 1 to 0
+
+            gap = zones[gapIndex]
+
+            confirmedClose = close[1]
+
+            inverted = gap.bias == 1 ?
+                not na(confirmedClose) and confirmedClose < gap.bottom :
+                not na(confirmedClose) and confirmedClose > gap.top
+
+            if inverted
+
+                smcRemoveFVGDrawings(gap)
+
+                inverseDirection = -gap.bias
+
+                inverseColor = inverseDirection == 1 ?
+                    (smcStyle == 'Monochrome' ? smcMonoBull : smcIFVGBullInputColor) :
+                    (smcStyle == 'Monochrome' ? smcMonoBear : smcIFVGBearInputColor)
+
+                smcAddFVG(
+                    inverseZones,
+                    gap.leftTime,
+                    time,
+                    gap.top,
+                    gap.bottom,
+                    inverseDirection,
+                    inverseColor,
+                    smcFVGIFVGKeepCount,
+                    smcShowFVGIFVG
+                )
+
+                zones.remove(gapIndex)
+
+            else
+
+                fullyFilled = gap.bias == 1 ?
+                    low < gap.bottom : high > gap.top
+
+                if fullyFilled
+
+                    smcRemoveFVGDrawings(gap)
+                    zones.remove(gapIndex)
+
+    // An IFVG remains active through a retest. It is invalidated only when
+    // a later completed candle closes back through the opposite edge.
+    if inverseZones.size > 0
+
+        for inverseIndex = inverseZones.size - 1 to 0
+
+            inverseGap = inverseZones[inverseIndex]
+            confirmedInverseClose = close[1]
+
+            inverseInvalidated = inverseGap.bias == 1 ?
+                not na(confirmedInverseClose) and confirmedInverseClose < inverseGap.bottom :
+                not na(confirmedInverseClose) and confirmedInverseClose > inverseGap.top
+
+            if inverseInvalidated
+
+                smcRemoveFVGDrawings(inverseGap)
+                inverseZones.remove(inverseIndex)
+
+    zones.size
+
+// Draw active OB / RB / Breaker boxes from their source candle to the
+// current chart candle. Handles are temporary and are rebuilt each latest-bar
+// update, so the drawings never project infinitely into future space.
+smcDrawRightZoneBoxes(zones, handles) =>
+
+    if zones.size > 0
+        for zoneIndex = 0 to zones.size - 1
+            zone = zones[zoneIndex]
+
+            if zone.visible
+                zoneDisplayColor = smcMonochromeZones ? #000000 : zone.color
+                zoneDisplayFillFade = smcMonochromeZones ? 100 - smcMonochromeZoneFillTransparency : zone.fillFade
+                zoneDisplayBorderFade = smcMonochromeZones ? smcMonochromeZoneBorderTransparency : zone.borderFade
+
+                zoneBoxText = zone.labeled ? zone.text + (zone.confirmed ? ' ✓' : '') : ''
+                zoneBoxHandle = box(
+                    zone.left,
+                    zone.top,
+                    index,
+                    zone.bottom,
+                    fade(zoneDisplayColor, zoneDisplayFillFade),
+                    zoneBoxText,
+                    border = fade(zoneDisplayColor, zoneDisplayBorderFade),
+                    width = 1,
+                    align = 'right',
+                    valign = 'top',
+                    size = 's',
+                    textColor = smcMonochromeZones ? #000000 : zone.color
+                )
+
+                handles.push(zoneBoxHandle)
+
+    handles.size
+
+// Draw active FVG / IFVG boxes and their midpoint lines to the current
+// chart candle. FVG source coordinates are timestamps, so the right edge
+// uses the current chart candle's timestamp rather than the chart bar index.
+smcDrawRightGapBoxes(zones, handles, gapType) =>
+
+    if zones.size > 0
+        for gapIndex = 0 to zones.size - 1
+            gap = zones[gapIndex]
+            gapMidpoint = (gap.top + gap.bottom) / 2
+
+            gapDisplayColor = smcMonochromeZones ? #000000 : gap.color
+            gapDisplayFillFade = smcMonochromeZones ? 100 - smcMonochromeZoneFillTransparency : 24
+            gapDisplayBorderFade = smcMonochromeZones ? smcMonochromeZoneBorderTransparency : 28
+
+            gapBoxText = smcShowFVGIFVGLabels ?
+                ((gap.bias == 1 ? 'Bull ' : 'Bear ') + gapType) : ''
+            gapBoxHandle = box(
+                gap.leftTime,
+                gap.top,
+                time,
+                gap.bottom,
+                fade(gapDisplayColor, gapDisplayFillFade),
+                gapBoxText,
+                border = fade(gapDisplayColor, gapDisplayBorderFade),
+                width = 1,
+                align = 'right',
+                valign = 'top',
+                size = 's',
+                textColor = smcMonochromeZones ? #000000 : gap.color
+            )
+
+            gapMidpointHandle = segment(
+                gap.leftTime,
+                gapMidpoint,
+                time,
+                gapMidpoint,
+                fade(gapDisplayColor, smcMonochromeZones ? smcMonochromeMidpointTransparency : 25),
+                1,
+                'dashed'
+            )
+
+            handles.push(gapBoxHandle)
+            handles.push(gapMidpointHandle)
+
+    handles.size
+
+//====================================================================
+// 31B. STRUCTURE TIMEFRAME DATA LAYER
+//====================================================================
+ 
+// Held values of the structure timeframe candle.
+smcSIsChart = smcStructTF == 'chart'
+ 
+smcSTimeH = tf(smcStructTF, time)
+smcSOpenH = tf(smcStructTF, open)
+smcSHighH = tf(smcStructTF, high)
+smcSLowH = tf(smcStructTF, low)
+smcSCloseH = tf(smcStructTF, close)
+ 
+smcSNewBar = changed(smcSTimeH)
+ 
+// Developing candle (live).
+smcSLiveOpen = smcSIsChart ? open : smcSOpenH
+smcSLiveHigh = smcSIsChart ? high : smcSHighH
+smcSLiveLow = smcSIsChart ? low : smcSLowH
+smcSLiveClose = smcSIsChart ? close : smcSCloseH
+ 
+// Completed candle (fires once when a structure-TF candle closes).
+smcSEvtTime = smcSIsChart ? time : smcSTimeH[1]
+smcSEvtOpen = smcSIsChart ? open : smcSOpenH[1]
+smcSEvtHigh = smcSIsChart ? high : smcSHighH[1]
+smcSEvtLow = smcSIsChart ? low : smcSLowH[1]
+smcSEvtClose = smcSIsChart ? close : smcSCloseH[1]
+ 
+smcSEvt =
+    (smcSIsChart ? isClosed : smcSNewBar) and
+    not na(smcSEvtTime) and
+    not na(smcSEvtHigh) and
+    not na(smcSEvtLow) and
+    not na(smcSEvtClose)
+ 
+if smcSEvt
+ 
+    smcPushValue(smcSH, smcSEvtHigh, smcStoreCap)
+    smcPushValue(smcSL, smcSEvtLow, smcStoreCap)
+    smcPushValue(smcSC, smcSEvtClose, smcStoreCap)
+    smcPushValue(smcST, smcSEvtTime, smcStoreCap)
+ 
+//====================================================================
+// 31B2. INDEPENDENT STRONG / WEAK HIGH / LOW TIMEFRAME DATA
+//====================================================================
+
+smcSWIsChart = smcStrongWeakTF == 'chart'
+
+smcSWTimeH = tf(smcStrongWeakTF, time)
+smcSWHighH = tf(smcStrongWeakTF, high)
+smcSWLowH = tf(smcStrongWeakTF, low)
+smcSWCloseH = tf(smcStrongWeakTF, close)
+
+smcSWNewBar = changed(smcSWTimeH)
+
+// Developing source-timeframe extremes are used for immediate wick sweeps.
+smcSWLiveHigh = smcSWIsChart ? high : smcSWHighH
+smcSWLiveLow = smcSWIsChart ? low : smcSWLowH
+
+// Only completed source-timeframe candles update pivots and break bias.
+smcSWEvtTime = smcSWIsChart ? time : smcSWTimeH[1]
+smcSWEvtHigh = smcSWIsChart ? high : smcSWHighH[1]
+smcSWEvtLow = smcSWIsChart ? low : smcSWLowH[1]
+smcSWEvtClose = smcSWIsChart ? close : smcSWCloseH[1]
+
+smcSWEvt =
+    (smcSWIsChart ? isClosed : smcSWNewBar) and
+    not na(smcSWEvtTime) and
+    not na(smcSWEvtHigh) and
+    not na(smcSWEvtLow) and
+    not na(smcSWEvtClose)
+
+if smcSWEvt
+    smcPushValue(smcSWH, smcSWEvtHigh, smcStoreCap)
+    smcPushValue(smcSWL, smcSWEvtLow, smcStoreCap)
+    smcPushValue(smcSWC, smcSWEvtClose, smcStoreCap)
+    smcPushValue(smcSWT, smcSWEvtTime, smcStoreCap)
+
+//====================================================================
+// 31C. ORDER BLOCK TIMEFRAME DATA LAYER
+//====================================================================
+ 
+// Order block candles come from their own timeframe. The structure
+// timeframe decides WHEN a break happens; the OB timeframe decides
+// WHICH candle becomes the block.
+ 
+smcObIsChart = obTF == 'chart'
+ 
+smcObTimeH = tf(obTF, time)
+smcObOpenH = tf(obTF, open)
+smcObHighH = tf(obTF, high)
+smcObLowH = tf(obTF, low)
+smcObCloseH = tf(obTF, close)
+ 
+smcObNewBar = changed(smcObTimeH)
+ 
+smcObEvtTime = smcObIsChart ? time : smcObTimeH[1]
+smcObEvtOpen = smcObIsChart ? open : smcObOpenH[1]
+smcObEvtHigh = smcObIsChart ? high : smcObHighH[1]
+smcObEvtLow = smcObIsChart ? low : smcObLowH[1]
+smcObEvtClose = smcObIsChart ? close : smcObCloseH[1]
+ 
+smcObEvt =
+    (smcObIsChart ? isClosed : smcObNewBar) and
+    not na(smcObEvtTime) and
+    not na(smcObEvtOpen) and
+    not na(smcObEvtHigh) and
+    not na(smcObEvtLow) and
+    not na(smcObEvtClose)
+ 
+// The OB store is filled AFTER the structure breaks of this bar
+// (section 35B), so a breaking candle never becomes its own block.
+
+//====================================================================
+// 31D. BREAKER BLOCK TIMEFRAME DATA LAYER
+//====================================================================
+
+// Breaker conversion and invalidation use completed candles from this
+// independent timeframe. Default: 1H.
+smcBreakerIsChart = breakerTF == 'chart'
+
+smcBreakerTimeH = tf(breakerTF, time)
+smcBreakerHighH = tf(breakerTF, high)
+smcBreakerLowH = tf(breakerTF, low)
+smcBreakerCloseH = tf(breakerTF, close)
+
+smcBreakerNewBar = changed(smcBreakerTimeH)
+
+smcBreakerEvtTime = smcBreakerIsChart ? time : smcBreakerTimeH[1]
+smcBreakerEvtHigh = smcBreakerIsChart ? high : smcBreakerHighH[1]
+smcBreakerEvtLow = smcBreakerIsChart ? low : smcBreakerLowH[1]
+smcBreakerEvtClose = smcBreakerIsChart ? close : smcBreakerCloseH[1]
+
+smcBreakerEvt =
+    (smcBreakerIsChart ? isClosed : smcBreakerNewBar) and
+    not na(smcBreakerEvtTime) and
+    not na(smcBreakerEvtHigh) and
+    not na(smcBreakerEvtLow) and
+    not na(smcBreakerEvtClose)
+ 
+//====================================================================
+// 32. CONFIRMED SWING AND INTERNAL PIVOTS
+//====================================================================
+ 
+smcNewSwingHigh = smcStorePivotHigh(smcSH, smcSwingLength, smcSwingRightBars, smcSEvt)
+smcNewSwingLow = smcStorePivotLow(smcSL, smcSwingLength, smcSwingRightBars, smcSEvt)
+ 
+smcNewInternalHigh = smcStorePivotHigh(smcSH, smcInternalLength, smcInternalRightBars, smcSEvt)
+smcNewInternalLow = smcStorePivotLow(smcSL, smcInternalLength, smcInternalRightBars, smcSEvt)
+ 
+// New confirmed high.
+if not na(smcNewSwingHigh)
+ 
+    smcPivotHighTime = smcST[smcSwingRightBars]
+    pivotBar = smcBarIndexAt(smcPivotHighTime, smcTfScan)
+ 
+    if not na(pivotBar)
+ 
+        if na(smcLastSwingHighPivotIndex) or
+            pivotBar > smcLastSwingHighPivotIndex
+ 
+            smcPriorSwingHigh = smcLastConfirmedSwingHigh
+            smcLastConfirmedSwingHigh = smcNewSwingHigh
+            smcLastSwingHighPivotIndex = pivotBar
+ 
+            canPromoteHigh =
+                na(smcDevelopingHighIndex) or
+                pivotBar >= smcDevelopingHighIndex
+ 
+            if canPromoteHigh
+ 
+                smcSwingHigh = smcNewSwingHigh
+                smcSwingHighIndex = pivotBar
+                smcSwingHighTime = smcPivotHighTime
+ 
+                smcSwingHighBroken = false
+                smcSwingHighSwept = false
+ 
+                smcDevelopingHigh = na
+                smcDevelopingHighIndex = na
+ 
+            if smcShowSwingPoints
+ 
+                smcSwingHighTag = na(smcPriorSwingHigh) ? 'HH' :
+                    smcNewSwingHigh > smcPriorSwingHigh ? 'HH' : 'LH'
+ 
+                label(
+                    smcSwingHighTag,
+                    smcNewSwingHigh,
+                    smcStyle == 'Monochrome' ? smcMonoBear : smcSwingBearInputColor,
+                    'above',
+                    x = pivotBar,
+                    shape = 'none',
+                    size = 'xs',
+                    last = smcHistoryCount
+                )
+ 
+// New confirmed low.
+if not na(smcNewSwingLow)
+ 
+    smcPivotLowTime = smcST[smcSwingRightBars]
+    pivotBar = smcBarIndexAt(smcPivotLowTime, smcTfScan)
+ 
+    if not na(pivotBar)
+ 
+        if na(smcLastSwingLowPivotIndex) or
+            pivotBar > smcLastSwingLowPivotIndex
+ 
+            smcPriorSwingLow = smcLastConfirmedSwingLow
+            smcLastConfirmedSwingLow = smcNewSwingLow
+            smcLastSwingLowPivotIndex = pivotBar
+ 
+            canPromoteLow =
+                na(smcDevelopingLowIndex) or
+                pivotBar >= smcDevelopingLowIndex
+ 
+            if canPromoteLow
+ 
+                smcSwingLow = smcNewSwingLow
+                smcSwingLowIndex = pivotBar
+                smcSwingLowTime = smcPivotLowTime
+ 
+                smcSwingLowBroken = false
+                smcSwingLowSwept = false
+ 
+                smcDevelopingLow = na
+                smcDevelopingLowIndex = na
+ 
+            if smcShowSwingPoints
+ 
+                smcSwingLowTag = na(smcPriorSwingLow) ? 'LL' :
+                    smcNewSwingLow < smcPriorSwingLow ? 'LL' : 'HL'
+ 
+                label(
+                    smcSwingLowTag,
+                    smcNewSwingLow,
+                    smcStyle == 'Monochrome' ? smcMonoBull : smcSwingBullInputColor,
+                    'below',
+                    x = pivotBar,
+                    shape = 'none',
+                    size = 'xs',
+                    last = smcHistoryCount
+                )
+ 
+// Internal pivots.
+if not na(smcNewInternalHigh)
+ 
+    smcIntHighTime = smcST[smcInternalRightBars]
+    smcIntHighBar = smcBarIndexAt(smcIntHighTime, smcTfScan)
+ 
+    if not na(smcIntHighBar)
+ 
+        smcInternalHigh = smcNewInternalHigh
+        smcInternalHighIndex = smcIntHighBar
+        smcInternalHighTime = smcIntHighTime
+        smcInternalHighBroken = false
+ 
+if not na(smcNewInternalLow)
+ 
+    smcIntLowTime = smcST[smcInternalRightBars]
+    smcIntLowBar = smcBarIndexAt(smcIntLowTime, smcTfScan)
+ 
+    if not na(smcIntLowBar)
+ 
+        smcInternalLow = smcNewInternalLow
+        smcInternalLowIndex = smcIntLowBar
+        smcInternalLowTime = smcIntLowTime
+        smcInternalLowBroken = false
+
+//====================================================================
+// 32B. STRONG / WEAK HIGH / LOW PIVOTS AND DIRECTIONAL BIAS
+//====================================================================
+
+smcSWNewPivotHigh = smcStorePivotHigh(
+    smcSWH, smcStrongWeakSwingLength, smcStrongWeakRightBars, smcSWEvt)
+smcSWNewPivotLow = smcStorePivotLow(
+    smcSWL, smcStrongWeakSwingLength, smcStrongWeakRightBars, smcSWEvt)
+
+if not na(smcSWNewPivotHigh)
+
+    smcSWPivotHighTime = smcSWT[smcStrongWeakRightBars]
+    smcSWPivotHighBar = smcBarIndexAt(smcSWPivotHighTime, smcTfScan)
+
+    if not na(smcSWPivotHighBar) and
+        (na(smcSWLastHighPivotIndex) or smcSWPivotHighBar > smcSWLastHighPivotIndex)
+
+        smcSWLastHighPivotIndex = smcSWPivotHighBar
+        smcSWCanPromoteHigh =
+            na(smcSWDevelopingHighIndex) or
+            smcSWPivotHighBar >= smcSWDevelopingHighIndex
+
+        if smcSWCanPromoteHigh
+            smcSWHigh = smcSWNewPivotHigh
+            smcSWHighIndex = smcSWPivotHighBar
+            smcSWHighTime = smcSWPivotHighTime
+            smcSWHighBroken = false
+            smcSWHighSwept = false
+            smcSWDevelopingHigh = na
+            smcSWDevelopingHighIndex = na
+
+if not na(smcSWNewPivotLow)
+
+    smcSWPivotLowTime = smcSWT[smcStrongWeakRightBars]
+    smcSWPivotLowBar = smcBarIndexAt(smcSWPivotLowTime, smcTfScan)
+
+    if not na(smcSWPivotLowBar) and
+        (na(smcSWLastLowPivotIndex) or smcSWPivotLowBar > smcSWLastLowPivotIndex)
+
+        smcSWLastLowPivotIndex = smcSWPivotLowBar
+        smcSWCanPromoteLow =
+            na(smcSWDevelopingLowIndex) or
+            smcSWPivotLowBar >= smcSWDevelopingLowIndex
+
+        if smcSWCanPromoteLow
+            smcSWLow = smcSWNewPivotLow
+            smcSWLowIndex = smcSWPivotLowBar
+            smcSWLowTime = smcSWPivotLowTime
+            smcSWLowBroken = false
+            smcSWLowSwept = false
+            smcSWDevelopingLow = na
+            smcSWDevelopingLowIndex = na
+
+// A completed close through an active pivot changes the directional bias.
+smcSWBullBreak =
+    not na(smcSWHigh) and
+    not smcSWHighBroken and
+    index > smcSWHighIndex and
+    smcSWEvt and
+    smcSWEvtClose > smcSWHigh
+
+smcSWBearBreak =
+    not na(smcSWLow) and
+    not smcSWLowBroken and
+    index > smcSWLowIndex and
+    smcSWEvt and
+    smcSWEvtClose < smcSWLow
+
+if smcSWBullBreak
+    smcSWHighBroken = true
+    smcSWHighSwept = true
+    smcSWBias = 1
+    if na(smcSWDevelopingHigh) or smcSWEvtHigh > smcSWDevelopingHigh
+        smcSWDevelopingHigh = smcSWEvtHigh
+        smcSWDevelopingHighIndex = index
+
+if smcSWBearBreak
+    smcSWLowBroken = true
+    smcSWLowSwept = true
+    smcSWBias = -1
+    if na(smcSWDevelopingLow) or smcSWEvtLow < smcSWDevelopingLow
+        smcSWDevelopingLow = smcSWEvtLow
+        smcSWDevelopingLowIndex = index
+
+// A wick-only take immediately removes the level from active Strong/Weak display.
+smcSWHighSweepNow =
+    not na(smcSWHigh) and
+    not smcSWHighSwept and
+    not smcSWHighBroken and
+    index > smcSWHighIndex and
+    smcSWLiveHigh > smcSWHigh
+
+smcSWLowSweepNow =
+    not na(smcSWLow) and
+    not smcSWLowSwept and
+    not smcSWLowBroken and
+    index > smcSWLowIndex and
+    smcSWLiveLow < smcSWLow
+
+if smcSWHighSweepNow
+    smcSWHighSwept = true
+    if na(smcSWDevelopingHigh) or smcSWLiveHigh > smcSWDevelopingHigh
+        smcSWDevelopingHigh = smcSWLiveHigh
+        smcSWDevelopingHighIndex = index
+
+if smcSWLowSweepNow
+    smcSWLowSwept = true
+    if na(smcSWDevelopingLow) or smcSWLiveLow < smcSWDevelopingLow
+        smcSWDevelopingLow = smcSWLiveLow
+        smcSWDevelopingLowIndex = index
+
+// Keep the developing extremes current until a newer confirmed pivot replaces them.
+if not na(smcSWDevelopingHigh) and smcSWLiveHigh > smcSWDevelopingHigh
+    smcSWDevelopingHigh = smcSWLiveHigh
+    smcSWDevelopingHighIndex = index
+
+if not na(smcSWDevelopingLow) and smcSWLiveLow < smcSWDevelopingLow
+    smcSWDevelopingLow = smcSWLiveLow
+    smcSWDevelopingLowIndex = index
+ 
+//====================================================================
+// 33. EQUAL HIGHS AND EQUAL LOWS
+//====================================================================
+ 
+smcEqualHighPivot = smcStorePivotHigh(smcSH, smcEqualLength, smcEqualLength, smcSEvt)
+smcEqualLowPivot = smcStorePivotLow(smcSL, smcEqualLength, smcEqualLength, smcSEvt)
+ 
+if smcShowEqual and not na(smcEqualHighPivot)
+ 
+    smcEqualHighTime = smcST[smcEqualLength]
+    smcEqualHighIndex = smcBarIndexAt(smcEqualHighTime, smcTfScan)
+    smcEqualHighAtr = smcStoreATR(smcSH, smcSL, smcSC, 14, 0)
+ 
+    if not na(smcEqualHighIndex)
+ 
+        if not na(smcLastEqualHigh) and
+            not na(smcEqualHighAtr) and
+            abs(smcEqualHighPivot - smcLastEqualHigh) <= smcEqualHighAtr * smcEqualThreshold
+ 
+            smcEqualHighPrice = (smcEqualHighPivot + smcLastEqualHigh) / 2
+ 
+            segment(
+                smcLastEqualHighIndex,
+                smcEqualHighPrice,
+                smcEqualHighIndex,
+                smcEqualHighPrice,
+                smcStyle == 'Monochrome' ? smcMonoBear : smcSwingBearInputColor,
+                1,
+                'dotted',
+                last = smcHistoryCount
+            )
+ 
+            label(
+                'EQH',
+                smcEqualHighPrice,
+                smcStyle == 'Monochrome' ? smcMonoBear : smcSwingBearInputColor,
+                'above',
+                x = round((smcLastEqualHighIndex + smcEqualHighIndex) / 2),
+                shape = 'none',
+                size = smcEqualSize,
+                last = smcHistoryCount
+            )
+ 
+        smcLastEqualHigh = smcEqualHighPivot
+        smcLastEqualHighIndex = smcEqualHighIndex
+ 
+if smcShowEqual and not na(smcEqualLowPivot)
+ 
+    smcEqualLowTime = smcST[smcEqualLength]
+    smcEqualLowIndex = smcBarIndexAt(smcEqualLowTime, smcTfScan)
+    smcEqualLowAtr = smcStoreATR(smcSH, smcSL, smcSC, 14, 0)
+ 
+    if not na(smcEqualLowIndex)
+ 
+        if not na(smcLastEqualLow) and
+            not na(smcEqualLowAtr) and
+            abs(smcEqualLowPivot - smcLastEqualLow) <= smcEqualLowAtr * smcEqualThreshold
+ 
+            smcEqualLowPrice = (smcEqualLowPivot + smcLastEqualLow) / 2
+ 
+            segment(
+                smcLastEqualLowIndex,
+                smcEqualLowPrice,
+                smcEqualLowIndex,
+                smcEqualLowPrice,
+                smcStyle == 'Monochrome' ? smcMonoBull : smcSwingBullInputColor,
+                1,
+                'dotted',
+                last = smcHistoryCount
+            )
+ 
+            label(
+                'EQL',
+                smcEqualLowPrice,
+                smcStyle == 'Monochrome' ? smcMonoBull : smcSwingBullInputColor,
+                'below',
+                x = round((smcLastEqualLowIndex + smcEqualLowIndex) / 2),
+                shape = 'none',
+                size = smcEqualSize,
+                last = smcHistoryCount
+            )
+ 
+        smcLastEqualLow = smcEqualLowPivot
+        smcLastEqualLowIndex = smcEqualLowIndex
+ 
+//====================================================================
+// 34. INTERNAL BOS / CHoCH
+//====================================================================
+ 
+smcInternalBullBreak =
+    not na(smcInternalHigh) and
+    not smcInternalHighBroken and
+    index > smcInternalHighIndex and
+    crossUp(smcSLiveClose, smcInternalHigh)
+ 
+smcInternalBearBreak =
+    not na(smcInternalLow) and
+    not smcInternalLowBroken and
+    index > smcInternalLowIndex and
+    crossDown(smcSLiveClose, smcInternalLow)
+ 
+smcInternalBullAllowed = not smcInternalFilter or smcSLiveClose > smcSLiveOpen
+smcInternalBearAllowed = not smcInternalFilter or smcSLiveClose < smcSLiveOpen
+ 
+if smcInternalBullBreak and smcInternalBullAllowed and
+    (na(smcSwingHigh) or smcInternalHigh != smcSwingHigh)
+ 
+    smcInternalTag = smcInternalBias == -1 ? 'CHoCH' : 'BOS'
+ 
+    smcInternalHighBroken = true
+    smcInternalBias = 1
+ 
+    smcInternalDisplayBull =
+        smcInternalBullMode == 'All' or
+        (smcInternalBullMode == 'BOS' and smcInternalTag == 'BOS') or
+        (smcInternalBullMode == 'CHoCH' and smcInternalTag == 'CHoCH')
+ 
+    if smcShowInternal and smcInternalDisplayBull
+ 
+        smcInternalBullColor =
+            smcStyle == 'Monochrome' ? smcMonoBull : smcInternalBullInputColor
+ 
+        segment(
+            smcInternalHighIndex,
+            smcInternalHigh,
+            index,
+            smcInternalHigh,
+            smcInternalBullColor,
+            1,
+            'dashed',
+            last = smcHistoryCount
+        )
+ 
+        label(
+            smcInternalTag,
+            smcInternalHigh,
+            smcInternalBullColor,
+            'center',
+            x = round((smcInternalHighIndex + index) / 2),
+            shape = 'none',
+            size = smcInternalSize,
+            last = smcHistoryCount
+        )
+ 
+    if smcShowInternalOB or (smcShowBreakerBlocks and (smcBreakerSourceMode == 'Internal' or smcBreakerSourceMode == 'Both'))
+ 
+        [smcIntBullTop, smcIntBullBottom, smcIntBullLeftTime] =
+            smcFindBullOBStore(smcObH, smcObL, smcObO, smcObC, smcObT, smcInternalHighTime, smcOBScan, obZoneMode == 'Body Only')
+ 
+        smcIntBullLeft = smcBarIndexAt(smcIntBullLeftTime, smcTfScan)
+ 
+        if not na(smcIntBullTop) and
+            not na(smcIntBullLeft) and
+            smcIntBullTop > smcIntBullBottom and
+            smcObSizeOK(smcObH, smcObL, smcObC, smcIntBullTop, smcIntBullBottom, obMinSizeATR)
+ 
+            if smcShowInternalOB
+                smcAddZone(
+                    smcInternalOBZones,
+                    smcIntBullLeft,
+                    smcIntBullTop,
+                    smcIntBullBottom,
+                    1,
+                    smcStyle == 'Monochrome' ? smcMonoBull : smcInternalBullOBColor,
+                    smcInternalOBCount,
+                    'OB',
+                    obConfirmMode,
+                    obShowLabel
+                )
+
+            if smcShowBreakerBlocks and (smcBreakerSourceMode == 'Internal' or smcBreakerSourceMode == 'Both')
+                smcAddBreakerSource(
+                    smcBreakerSourceZones,
+                    smcIntBullLeft,
+                    smcIntBullLeftTime,
+                    smcIntBullTop,
+                    smcIntBullBottom,
+                    1,
+                    smcStoreCap
+                )
+ 
+if smcInternalBearBreak and smcInternalBearAllowed and
+    (na(smcSwingLow) or smcInternalLow != smcSwingLow)
+ 
+    smcInternalTag = smcInternalBias == 1 ? 'CHoCH' : 'BOS'
+ 
+    smcInternalLowBroken = true
+    smcInternalBias = -1
+ 
+    smcInternalDisplayBear =
+        smcInternalBearMode == 'All' or
+        (smcInternalBearMode == 'BOS' and smcInternalTag == 'BOS') or
+        (smcInternalBearMode == 'CHoCH' and smcInternalTag == 'CHoCH')
+ 
+    if smcShowInternal and smcInternalDisplayBear
+ 
+        smcInternalBearColor =
+            smcStyle == 'Monochrome' ? smcMonoBear : smcInternalBearInputColor
+ 
+        segment(
+            smcInternalLowIndex,
+            smcInternalLow,
+            index,
+            smcInternalLow,
+            smcInternalBearColor,
+            1,
+            'dashed',
+            last = smcHistoryCount
+        )
+ 
+        label(
+            smcInternalTag,
+            smcInternalLow,
+            smcInternalBearColor,
+            'center',
+            x = round((smcInternalLowIndex + index) / 2),
+            shape = 'none',
+            size = smcInternalSize,
+            last = smcHistoryCount
+        )
+ 
+    if smcShowInternalOB or (smcShowBreakerBlocks and (smcBreakerSourceMode == 'Internal' or smcBreakerSourceMode == 'Both'))
+ 
+        [smcIntBearTop, smcIntBearBottom, smcIntBearLeftTime] =
+            smcFindBearOBStore(smcObH, smcObL, smcObO, smcObC, smcObT, smcInternalLowTime, smcOBScan, obZoneMode == 'Body Only')
+ 
+        smcIntBearLeft = smcBarIndexAt(smcIntBearLeftTime, smcTfScan)
+ 
+        if not na(smcIntBearTop) and
+            not na(smcIntBearLeft) and
+            smcIntBearTop > smcIntBearBottom and
+            smcObSizeOK(smcObH, smcObL, smcObC, smcIntBearTop, smcIntBearBottom, obMinSizeATR)
+ 
+            if smcShowInternalOB
+                smcAddZone(
+                    smcInternalOBZones,
+                    smcIntBearLeft,
+                    smcIntBearTop,
+                    smcIntBearBottom,
+                    -1,
+                    smcStyle == 'Monochrome' ? smcMonoBear : smcInternalBearOBColor,
+                    smcInternalOBCount,
+                    'OB',
+                    obConfirmMode,
+                    obShowLabel
+                )
+
+            if smcShowBreakerBlocks and (smcBreakerSourceMode == 'Internal' or smcBreakerSourceMode == 'Both')
+                smcAddBreakerSource(
+                    smcBreakerSourceZones,
+                    smcIntBearLeft,
+                    smcIntBearLeftTime,
+                    smcIntBearTop,
+                    smcIntBearBottom,
+                    -1,
+                    smcStoreCap
+                )
+ 
+//====================================================================
+// 35. SWING BREAKS, SWEEPS AND DEVELOPING EXTREMES
+//====================================================================
+ 
+// A wick through an active swing immediately marks it as swept.
+// A close beyond the level (completed structure-TF candle) marks it
+// as broken.
+ 
+smcSwingBullBreak =
+    not na(smcSwingHigh) and
+    not smcSwingHighBroken and
+    index > smcSwingHighIndex and
+    smcSEvt and
+    smcSEvtClose > smcSwingHigh
+ 
+smcSwingBearBreak =
+    not na(smcSwingLow) and
+    not smcSwingLowBroken and
+    index > smcSwingLowIndex and
+    smcSEvt and
+    smcSEvtClose < smcSwingLow
+ 
+smcSwingHighSweepNow =
+    not na(smcSwingHigh) and
+    not smcSwingHighSwept and
+    not smcSwingHighBroken and
+    index > smcSwingHighIndex and
+    smcSLiveHigh > smcSwingHigh
+ 
+smcSwingLowSweepNow =
+    not na(smcSwingLow) and
+    not smcSwingLowSwept and
+    not smcSwingLowBroken and
+    index > smcSwingLowIndex and
+    smcSLiveLow < smcSwingLow
+ 
+//------------------------------
+// BULLISH SWING BREAK
+//------------------------------
+ 
+if smcSwingBullBreak
+ 
+    smcSwingTag = smcSwingBias == -1 ? 'CHoCH' : 'BOS'
+ 
+    smcSwingHighBroken = true
+    smcSwingHighSwept = true
+    smcSwingBias = 1
+ 
+    if na(smcDevelopingHigh) or smcSEvtHigh > smcDevelopingHigh
+ 
+        smcDevelopingHigh = smcSEvtHigh
+        smcDevelopingHighIndex = index
+ 
+    if smcShowBrokenHistory
+ 
+        segment(
+            smcSwingHighIndex,
+            smcSwingHigh,
+            index,
+            smcSwingHigh,
+            smcBrokenColor,
+            1,
+            'dotted',
+            last = smcHistoryCount
+        )
+ 
+        label(
+            'BROKEN HIGH',
+            smcSwingHigh,
+            smcBrokenColor,
+            'above',
+            x = index,
+            shape = 'none',
+            size = 'xs',
+            last = smcHistoryCount
+        )
+ 
+    smcSwingDisplayBull =
+        smcSwingBullMode == 'All' or
+        (smcSwingBullMode == 'BOS' and smcSwingTag == 'BOS') or
+        (smcSwingBullMode == 'CHoCH' and smcSwingTag == 'CHoCH')
+ 
+    if smcShowSwingStructure and smcSwingDisplayBull
+ 
+        smcSwingBullColor =
+            smcStyle == 'Monochrome' ? smcMonoBull : smcSwingBullInputColor
+ 
+        segment(
+            smcSwingHighIndex,
+            smcSwingHigh,
+            index,
+            smcSwingHigh,
+            smcSwingBullColor,
+            2,
+            'solid',
+            last = smcHistoryCount
+        )
+ 
+        label(
+            smcSwingTag,
+            smcSwingHigh,
+            smcSwingBullColor,
+            'center',
+            x = round((smcSwingHighIndex + index) / 2),
+            shape = 'none',
+            size = smcSwingSize,
+            last = smcHistoryCount
+        )
+ 
+    if smcShowSwingOB or (smcShowBreakerBlocks and (smcBreakerSourceMode == 'Swing' or smcBreakerSourceMode == 'Both'))
+ 
+        [smcSwingBullTop, smcSwingBullBottom, smcSwingBullLeftTime] =
+            smcFindBullOBStore(smcObH, smcObL, smcObO, smcObC, smcObT, smcSwingHighTime, smcOBScan, obZoneMode == 'Body Only')
+ 
+        smcSwingBullLeft = smcBarIndexAt(smcSwingBullLeftTime, smcTfScan)
+ 
+        if not na(smcSwingBullTop) and
+            not na(smcSwingBullLeft) and
+            smcSwingBullTop > smcSwingBullBottom and
+            smcObSizeOK(smcObH, smcObL, smcObC, smcSwingBullTop, smcSwingBullBottom, obMinSizeATR)
+ 
+            if smcShowSwingOB
+                smcAddZone(
+                    smcSwingOBZones,
+                    smcSwingBullLeft,
+                    smcSwingBullTop,
+                    smcSwingBullBottom,
+                    1,
+                    smcStyle == 'Monochrome' ? smcMonoBull : smcSwingBullOBColor,
+                    smcSwingOBCount,
+                    'OB',
+                    obConfirmMode,
+                    obShowLabel
+                )
+
+            if smcShowBreakerBlocks and (smcBreakerSourceMode == 'Swing' or smcBreakerSourceMode == 'Both')
+                smcAddBreakerSource(
+                    smcBreakerSourceZones,
+                    smcSwingBullLeft,
+                    smcSwingBullLeftTime,
+                    smcSwingBullTop,
+                    smcSwingBullBottom,
+                    1,
+                    smcStoreCap
+                )
+ 
+//------------------------------
+// BEARISH SWING BREAK
+//------------------------------
+ 
+if smcSwingBearBreak
+ 
+    smcSwingTag = smcSwingBias == 1 ? 'CHoCH' : 'BOS'
+ 
+    smcSwingLowBroken = true
+    smcSwingLowSwept = true
+    smcSwingBias = -1
+ 
+    if na(smcDevelopingLow) or smcSEvtLow < smcDevelopingLow
+ 
+        smcDevelopingLow = smcSEvtLow
+        smcDevelopingLowIndex = index
+ 
+    if smcShowBrokenHistory
+ 
+        segment(
+            smcSwingLowIndex,
+            smcSwingLow,
+            index,
+            smcSwingLow,
+            smcBrokenColor,
+            1,
+            'dotted',
+            last = smcHistoryCount
+        )
+ 
+        label(
+            'BROKEN LOW',
+            smcSwingLow,
+            smcBrokenColor,
+            'below',
+            x = index,
+            shape = 'none',
+            size = 'xs',
+            last = smcHistoryCount
+        )
+ 
+    smcSwingDisplayBear =
+        smcSwingBearMode == 'All' or
+        (smcSwingBearMode == 'BOS' and smcSwingTag == 'BOS') or
+        (smcSwingBearMode == 'CHoCH' and smcSwingTag == 'CHoCH')
+ 
+    if smcShowSwingStructure and smcSwingDisplayBear
+ 
+        smcSwingBearColor =
+            smcStyle == 'Monochrome' ? smcMonoBear : smcSwingBearInputColor
+ 
+        segment(
+            smcSwingLowIndex,
+            smcSwingLow,
+            index,
+            smcSwingLow,
+            smcSwingBearColor,
+            2,
+            'solid',
+            last = smcHistoryCount
+        )
+ 
+        label(
+            smcSwingTag,
+            smcSwingLow,
+            smcSwingBearColor,
+            'center',
+            x = round((smcSwingLowIndex + index) / 2),
+            shape = 'none',
+            size = smcSwingSize,
+            last = smcHistoryCount
+        )
+ 
+    if smcShowSwingOB or (smcShowBreakerBlocks and (smcBreakerSourceMode == 'Swing' or smcBreakerSourceMode == 'Both'))
+ 
+        [smcSwingBearTop, smcSwingBearBottom, smcSwingBearLeftTime] =
+            smcFindBearOBStore(smcObH, smcObL, smcObO, smcObC, smcObT, smcSwingLowTime, smcOBScan, obZoneMode == 'Body Only')
+ 
+        smcSwingBearLeft = smcBarIndexAt(smcSwingBearLeftTime, smcTfScan)
+ 
+        if not na(smcSwingBearTop) and
+            not na(smcSwingBearLeft) and
+            smcSwingBearTop > smcSwingBearBottom and
+            smcObSizeOK(smcObH, smcObL, smcObC, smcSwingBearTop, smcSwingBearBottom, obMinSizeATR)
+ 
+            if smcShowSwingOB
+                smcAddZone(
+                    smcSwingOBZones,
+                    smcSwingBearLeft,
+                    smcSwingBearTop,
+                    smcSwingBearBottom,
+                    -1,
+                    smcStyle == 'Monochrome' ? smcMonoBear : smcSwingBearOBColor,
+                    smcSwingOBCount,
+                    'OB',
+                    obConfirmMode,
+                    obShowLabel
+                )
+
+            if smcShowBreakerBlocks and (smcBreakerSourceMode == 'Swing' or smcBreakerSourceMode == 'Both')
+                smcAddBreakerSource(
+                    smcBreakerSourceZones,
+                    smcSwingBearLeft,
+                    smcSwingBearLeftTime,
+                    smcSwingBearTop,
+                    smcSwingBearBottom,
+                    -1,
+                    smcStoreCap
+                )
+ 
+//------------------------------
+// WICK-ONLY HIGH SWEEP
+//------------------------------
+ 
+if smcSwingHighSweepNow
+ 
+    smcSwingHighSwept = true
+ 
+    if na(smcDevelopingHigh) or smcSLiveHigh > smcDevelopingHigh
+ 
+        smcDevelopingHigh = smcSLiveHigh
+        smcDevelopingHighIndex = index
+ 
+    if smcShowBrokenHistory
+ 
+        segment(
+            smcSwingHighIndex,
+            smcSwingHigh,
+            index,
+            smcSwingHigh,
+            smcBrokenColor,
+            1,
+            'dotted',
+            last = smcHistoryCount
+        )
+ 
+        label(
+            'SWEPT HIGH',
+            smcSwingHigh,
+            smcBrokenColor,
+            'above',
+            x = index,
+            shape = 'none',
+            size = 'xs',
+            last = smcHistoryCount
+        )
+ 
+//------------------------------
+// WICK-ONLY LOW SWEEP
+//------------------------------
+ 
+if smcSwingLowSweepNow
+ 
+    smcSwingLowSwept = true
+ 
+    if na(smcDevelopingLow) or smcSLiveLow < smcDevelopingLow
+ 
+        smcDevelopingLow = smcSLiveLow
+        smcDevelopingLowIndex = index
+ 
+    if smcShowBrokenHistory
+ 
+        segment(
+            smcSwingLowIndex,
+            smcSwingLow,
+            index,
+            smcSwingLow,
+            smcBrokenColor,
+            1,
+            'dotted',
+            last = smcHistoryCount
+        )
+ 
+        label(
+            'SWEPT LOW',
+            smcSwingLow,
+            smcBrokenColor,
+            'below',
+            x = index,
+            shape = 'none',
+            size = 'xs',
+            last = smcHistoryCount
+        )
+ 
+// Continue updating developing extremes.
+if not na(smcDevelopingHigh) and smcSLiveHigh > smcDevelopingHigh
+ 
+    smcDevelopingHigh = smcSLiveHigh
+    smcDevelopingHighIndex = index
+ 
+if not na(smcDevelopingLow) and smcSLiveLow < smcDevelopingLow
+ 
+    smcDevelopingLow = smcSLiveLow
+    smcDevelopingLowIndex = index
+ 
+//====================================================================
+// 35B. STORE COMPLETED ORDER BLOCK TIMEFRAME CANDLE
+//====================================================================
+ 
+if smcObEvt
+ 
+    smcPushValue(smcObO, smcObEvtOpen, smcStoreCap)
+    smcPushValue(smcObH, smcObEvtHigh, smcStoreCap)
+    smcPushValue(smcObL, smcObEvtLow, smcStoreCap)
+    smcPushValue(smcObC, smcObEvtClose, smcStoreCap)
+    smcPushValue(smcObT, smcObEvtTime, smcStoreCap)
+ 
+//====================================================================
+// 36. BREAKER BLOCK CONVERSION / INVALIDATION
+//====================================================================
+
+if smcShowBreakerBlocks and smcBreakerEvt
+
+    // First invalidate older breaker zones using the completed breaker-TF
+    // candle. Newly converted zones are added afterwards, so the same
+    // breakout candle cannot immediately invalidate its own new breaker.
+    smcPruneBreakerZones(
+        smcBreakerZones,
+        smcBreakerMitigation,
+        smcBreakerEvtHigh,
+        smcBreakerEvtLow,
+        smcBreakerEvtClose
+    )
+
+    if smcBreakerSourceZones.size > 0
+
+        for sourceIndex = smcBreakerSourceZones.size - 1 to 0
+
+            source = smcBreakerSourceZones[sourceIndex]
+            sourceIsOlder =
+                not na(source.createdAt) and
+                smcBreakerEvtTime > source.createdAt
+
+            sourceBroken = source.bias == 1 ?
+                (smcBreakerBreakMode == 'Close' ?
+                    smcBreakerEvtClose < source.bottom :
+                    smcBreakerEvtLow < source.bottom) :
+                (smcBreakerBreakMode == 'Close' ?
+                    smcBreakerEvtClose > source.top :
+                    smcBreakerEvtHigh > source.top)
+
+            if sourceIsOlder and sourceBroken
+
+                breakerDirection = -source.bias
+                breakerColor = breakerDirection == 1 ?
+                    (smcStyle == 'Monochrome' ? smcMonoBull : smcBullBreakerColor) :
+                    (smcStyle == 'Monochrome' ? smcMonoBear : smcBearBreakerColor)
+
+                smcAddBreakerZone(
+                    smcBreakerZones,
+                    source.left,
+                    source.top,
+                    source.bottom,
+                    breakerDirection,
+                    breakerColor,
+                    smcBreakerKeepCount,
+                    smcBreakerShowLabel,
+                    smcBreakerSuppressOverlap,
+                    smcBreakerOverlapThreshold
+                )
+
+                smcBreakerSourceZones.remove(sourceIndex)
+
+//====================================================================
+// 37. ORDER BLOCK MITIGATION / CLEANUP
+//====================================================================
+ 
+smcPruneZone(smcInternalOBZones, smcOBMitigation)
+smcPruneZone(smcSwingOBZones, smcOBMitigation)
+ 
+//====================================================================
+// 38. FAIR VALUE GAPS
+//====================================================================
+ 
+smcFVGSourceLow = tf(smcFVGTimeframe, low)
+smcFVGSourceHigh = tf(smcFVGTimeframe, high)
+smcFVGSourceHighTwo = tf(smcFVGTimeframe, high[2])
+smcFVGSourceLowTwo = tf(smcFVGTimeframe, low[2])
+smcFVGSourceTime = tf(smcFVGTimeframe, time)
+smcFVGSourceTimeTwo = tf(smcFVGTimeframe, time[2])
+smcFVGSourceATR = tf(smcFVGTimeframe, atr(14))
+ 
+smcNewFVGSourceBar = changed(smcFVGSourceTime)
+ 
+smcBullGapSize = smcFVGSourceLow - smcFVGSourceHighTwo
+smcBearGapSize = smcFVGSourceLowTwo - smcFVGSourceHigh
+ 
+smcFVGMinSize = smcFVGAutoThreshold ?
+    smcFVGSourceATR * smcFVGMinATR : 0
+ 
+smcFVGModuleEnabled = smcShowFVGIFVG
+
+smcBullFVGDetected =
+    smcFVGModuleEnabled and
+    smcNewFVGSourceBar and
+    not na(smcBullGapSize) and
+    smcBullGapSize > smcFVGMinSize
+ 
+smcBearFVGDetected =
+    smcFVGModuleEnabled and
+    smcNewFVGSourceBar and
+    not na(smcBearGapSize) and
+    smcBearGapSize > smcFVGMinSize
+ 
+if smcBullFVGDetected
+ 
+    smcAddFVG(
+        smcFVGZones,
+        smcFVGSourceTimeTwo,
+        smcFVGSourceTime,
+        smcFVGSourceLow,
+        smcFVGSourceHighTwo,
+        1,
+        smcStyle == 'Monochrome' ? smcMonoBull : smcFVGBullInputColor,
+        smcFVGIFVGKeepCount,
+        smcShowFVGIFVG
+    )
+ 
+if smcBearFVGDetected
+ 
+    smcAddFVG(
+        smcFVGZones,
+        smcFVGSourceTimeTwo,
+        smcFVGSourceTime,
+        smcFVGSourceLowTwo,
+        smcFVGSourceHigh,
+        -1,
+        smcStyle == 'Monochrome' ? smcMonoBear : smcFVGBearInputColor,
+        smcFVGIFVGKeepCount,
+        smcShowFVGIFVG
+    )
+ 
+smcPruneFVG(smcFVGZones, smcIFVGZones)
+ 
+//====================================================================
+// 39. LIVE STRONG / WEAK AND DEVELOPING HIGH / LOW
+//====================================================================
+
+if isLast
+
+    if not na(smcStrongHighLineHandle)
+        remove(smcStrongHighLineHandle)
+
+    if not na(smcStrongLowLineHandle)
+        remove(smcStrongLowLineHandle)
+
+    if not na(smcStrongHighLabelHandle)
+        remove(smcStrongHighLabelHandle)
+
+    if not na(smcStrongLowLabelHandle)
+        remove(smcStrongLowLabelHandle)
+
+    if not na(smcDevelopingHighLineHandle)
+        remove(smcDevelopingHighLineHandle)
+
+    if not na(smcDevelopingLowLineHandle)
+        remove(smcDevelopingLowLineHandle)
+
+    if not na(smcDevelopingHighLabelHandle)
+        remove(smcDevelopingHighLabelHandle)
+
+    if not na(smcDevelopingLowLabelHandle)
+        remove(smcDevelopingLowLabelHandle)
+
+    smcStrongHighLineHandle = na
+    smcStrongLowLineHandle = na
+    smcStrongHighLabelHandle = na
+    smcStrongLowLabelHandle = na
+    smcDevelopingHighLineHandle = na
+    smcDevelopingLowLineHandle = na
+    smcDevelopingHighLabelHandle = na
+    smcDevelopingLowLabelHandle = na
+
+    // High classification follows the independent Strong / Weak bias.
+    smcCurrentHighIsStrong = smcSWBias == -1
+    smcCurrentHighVisible = smcCurrentHighIsStrong ? smcShowStrongHigh : smcShowWeakHigh
+
+    if smcCurrentHighVisible and
+        not na(smcSWHigh) and
+        not smcSWHighSwept and
+        not smcSWHighBroken
+
+        smcCurrentHighText = smcCurrentHighIsStrong ? 'Strong High' : 'Weak High'
+        smcCurrentHighColor = smcCurrentHighIsStrong ? smcStrongHighColor : smcWeakHighColor
+        smcCurrentHighDrawColor = smcStyle == 'Monochrome' ? smcMonoBear : smcCurrentHighColor
+
+        smcStrongHighLineHandle = segment(
+            smcSWHighIndex,
+            smcSWHigh,
+            index + 2,
+            smcSWHigh,
+            smcCurrentHighDrawColor,
+            smcStrongWeakLineWidth,
+            'solid',
+            extend = 'right',
+            last = 1
+        )
+
+        smcStrongHighLabelHandle = label(
+            smcCurrentHighText,
+            smcSWHigh,
+            smcCurrentHighDrawColor,
+            'right',
+            x = index + 2,
+            shape = 'none',
+            size = smcStrongWeakLabelSize,
+            last = 1
+        )
+
+    // Low classification follows the independent Strong / Weak bias.
+    smcCurrentLowIsStrong = smcSWBias == 1
+    smcCurrentLowVisible = smcCurrentLowIsStrong ? smcShowStrongLow : smcShowWeakLow
+
+    if smcCurrentLowVisible and
+        not na(smcSWLow) and
+        not smcSWLowSwept and
+        not smcSWLowBroken
+
+        smcCurrentLowText = smcCurrentLowIsStrong ? 'Strong Low' : 'Weak Low'
+        smcCurrentLowColor = smcCurrentLowIsStrong ? smcStrongLowColor : smcWeakLowColor
+        smcCurrentLowDrawColor = smcStyle == 'Monochrome' ? smcMonoBull : smcCurrentLowColor
+
+        smcStrongLowLineHandle = segment(
+            smcSWLowIndex,
+            smcSWLow,
+            index + 2,
+            smcSWLow,
+            smcCurrentLowDrawColor,
+            smcStrongWeakLineWidth,
+            'solid',
+            extend = 'right',
+            last = 1
+        )
+
+        smcStrongLowLabelHandle = label(
+            smcCurrentLowText,
+            smcSWLow,
+            smcCurrentLowDrawColor,
+            'right',
+            x = index + 2,
+            shape = 'none',
+            size = smcStrongWeakLabelSize,
+            last = 1
+        )
+
+    // Developing extremes are separate from active Strong / Weak levels.
+    if smcShowDevelopingHigh and not na(smcSWDevelopingHigh)
+
+        smcDevelopingHighLineHandle = segment(
+            smcSWDevelopingHighIndex,
+            smcSWDevelopingHigh,
+            index + 2,
+            smcSWDevelopingHigh,
+            smcBrokenColor,
+            1,
+            'dotted',
+            extend = 'right',
+            last = 1
+        )
+
+        smcDevelopingHighLabelHandle = label(
+            'Developing High',
+            smcSWDevelopingHigh,
+            smcBrokenColor,
+            'right',
+            x = index + 2,
+            shape = 'none',
+            size = 'xs',
+            last = 1
+        )
+
+    if smcShowDevelopingLow and not na(smcSWDevelopingLow)
+
+        smcDevelopingLowLineHandle = segment(
+            smcSWDevelopingLowIndex,
+            smcSWDevelopingLow,
+            index + 2,
+            smcSWDevelopingLow,
+            smcBrokenColor,
+            1,
+            'dotted',
+            extend = 'right',
+            last = 1
+        )
+
+        smcDevelopingLowLabelHandle = label(
+            'Developing Low',
+            smcSWDevelopingLow,
+            smcBrokenColor,
+            'right',
+            x = index + 2,
+            shape = 'none',
+            size = 'xs',
+            last = 1
+        )
+
+//====================================================================
+// 40. PREMIUM / EQUILIBRIUM / DISCOUNT ZONES
+//====================================================================
+ 
+if smcShowPremiumDiscount and isLast and
+    not na(smcSwingHigh) and
+    not na(smcSwingLow) and
+    smcSwingHigh > smcSwingLow
+ 
+    smcRangeSize = smcSwingHigh - smcSwingLow
+    smcRangeMid = (smcSwingHigh + smcSwingLow) / 2
+    smcZoneLeft = max(0, index - smcZoneLookback)
+ 
+    box(
+        smcZoneLeft,
+        smcSwingHigh,
+        index,
+        smcSwingHigh - smcRangeSize * 0.05,
+        fade(smcStyle == 'Monochrome' ? smcMonoBear : smcPremiumColor, 18),
+        'Premium',
+        border = fade(smcPremiumColor, 25),
+        last = 1
+    )
+ 
+    box(
+        smcZoneLeft,
+        smcRangeMid + smcRangeSize * 0.025,
+        index,
+        smcRangeMid - smcRangeSize * 0.025,
+        fade(smcStyle == 'Monochrome' ? gray : smcEquilibriumColor, 16),
+        'Equilibrium',
+        border = fade(smcEquilibriumColor, 25),
+        last = 1
+    )
+ 
+    box(
+        smcZoneLeft,
+        smcSwingLow + smcRangeSize * 0.05,
+        index,
+        smcSwingLow,
+        fade(smcStyle == 'Monochrome' ? smcMonoBull : smcDiscountColor, 18),
+        'Discount',
+        border = fade(smcDiscountColor, 25),
+        last = 1
+    )
+ 
+//====================================================================
+// 41. OPTIONAL TREND CANDLE COLORING
+//====================================================================
+ 
+if smcShowTrendCandles
+ 
+    paint(
+        smcInternalBias == 1 ?
+        (smcStyle == 'Monochrome' ? smcMonoBull : smcBullGreen) :
+        (smcStyle == 'Monochrome' ? smcMonoBear : smcBearRed)
+    )
+ 
+//====================================================================
+// 42. LIVE EXHAUSTION / ABSORPTION SETTINGS
+//====================================================================
+ 
+exhShowExhaustion = input(true, 'Show EXH Bubbles',
+    group = 'EXH / ABS', legend = false)
+ 
+exhShowAbsorption = input(true, 'Show ABS Bubbles',
+    group = 'EXH / ABS', legend = false)
+ 
+exhVolumeLength = input(20, 'Volume Average Length',
+    min = 2, max = 200, group = 'EXH / ABS', legend = false)
+ 
+exhVolumeSpike = input(1.5, 'Elevated Volume Multiple',
+    min = 1.0, max = 10.0, step = 0.1, group = 'EXH / ABS', legend = false)
+ 
+exhAtrLength = input(14, 'ATR Length',
+    min = 2, max = 200, group = 'EXH / ABS', legend = false)
+ 
+exhRangeAtr = input(1.2, 'EXH Minimum Range / ATR',
+    min = 0.5, max = 5.0, step = 0.1, group = 'EXH / ABS', legend = false)
+ 
+exhMinWick = input(0.4, 'Minimum Rejection Wick',
+    min = 0.1, max = 0.9, step = 0.05, group = 'EXH / ABS', legend = false)
+ 
+exhMaxBody = input(0.25, 'ABS Maximum Body Fraction',
+    min = 0.05, max = 0.8, step = 0.05, group = 'EXH / ABS', legend = false)
+ 
+exhRequirePriorMove = input(true, 'Require Prior Directional Move',
+    group = 'EXH / ABS', legend = false)
+ 
+exhPriorMoveBars = input(6, 'Prior Move Lookback',
+    min = 2, max = 50, group = 'EXH / ABS', legend = false)
+ 
+exhPriorMoveAtr = input(0.5, 'Minimum Prior Move / ATR',
+    min = 0.1, max = 5.0, step = 0.1, group = 'EXH / ABS', legend = false)
+ 
+// Optional footprint confirmation.
+// Footprint data exists for chart candles only, so this filter is
+// applied only when the EXH / ABS TF is set to 'chart'.
+exhUseFootprintAbsorption = input(false, 'Require Footprint Confirmation For ABS',
+    group = 'EXH / ABS Footprint', legend = false)
+ 
+exhSkipEstimated = input(true, 'Skip Estimated Footprint',
+    group = 'EXH / ABS Footprint', legend = false)
+ 
+exhMinimumDeltaPercent = input(15, 'Minimum Footprint Delta Imbalance %',
+    min = 1, max = 100, group = 'EXH / ABS Footprint', legend = false)
+ 
+// Colors.
+exhBullColor = input(#E6B414, 'Bullish EXH Color',
+    group = 'EXH / ABS Style', legend = false)
+ 
+exhBearColor = input(#E6B414, 'Bearish EXH Color',
+    group = 'EXH / ABS Style', legend = false)
+ 
+exhAbsColor = input(#252525, 'ABS Bubble',
+    group = 'EXH / ABS Style', legend = false)
+ 
+exhBothColor = input(#F0A51B, 'Combined EXH + ABS',
+    group = 'EXH / ABS Style', legend = false)
+ 
+//====================================================================
+// 43. LIVE EXH / ABS DATA (CUSTOM TIMEFRAME)
+//====================================================================
+ 
+keep exhSH = []
+keep exhSL = []
+keep exhSC = []
+keep exhSV = []
+ 
+exhIsChart = exhTF == 'chart'
+ 
+exhTimeH = tf(exhTF, time)
+exhOpenH = tf(exhTF, open)
+exhHighH = tf(exhTF, high)
+exhLowH = tf(exhTF, low)
+exhCloseH = tf(exhTF, close)
+exhVolumeH = tf(exhTF, volume)
+ 
+exhNewBar = changed(exhTimeH)
+ 
+// Developing candle on the EXH / ABS timeframe.
+exhO = exhIsChart ? open : exhOpenH
+exhH = exhIsChart ? high : exhHighH
+exhL = exhIsChart ? low : exhLowH
+exhC = exhIsChart ? close : exhCloseH
+exhV = exhIsChart ? volume : exhVolumeH
+ 
+// Completed candle (stored after the markers are evaluated).
+exhEvtTime = exhIsChart ? time : exhTimeH[1]
+exhEvtHigh = exhIsChart ? high : exhHighH[1]
+exhEvtLow = exhIsChart ? low : exhLowH[1]
+exhEvtClose = exhIsChart ? close : exhCloseH[1]
+exhEvtVolume = exhIsChart ? volume : exhVolumeH[1]
+ 
+exhEvt =
+    (exhIsChart ? isClosed : exhNewBar) and
+    not na(exhEvtTime) and
+    not na(exhEvtHigh) and
+    not na(exhEvtLow) and
+    not na(exhEvtClose) and
+    not na(exhEvtVolume)
+ 
+// Prior completed bars only: the developing candle never
+// contributes to its own baseline.
+exhVolumeAverage = smcStoreAvg(exhSV, exhVolumeLength)
+exhAtrReference = smcStoreATR(exhSH, exhSL, exhSC, exhAtrLength, 0)
+ 
+// Candle measurements.
+exhCandleRange = max(exhH - exhL, tick)
+ 
+exhBodyFraction = abs(exhC - exhO) / exhCandleRange
+ 
+exhUpperWickFraction =
+    (exhH - max(exhO, exhC)) / exhCandleRange
+ 
+exhLowerWickFraction =
+    (min(exhO, exhC) - exhL) / exhCandleRange
+ 
+exhCloseLocation = (exhC - exhL) / exhCandleRange
+ 
+exhElevatedVolume =
+    not na(exhVolumeAverage) and
+    exhVolumeAverage > 0 and
+    exhV >= exhVolumeAverage * exhVolumeSpike
+ 
+//====================================================================
+// 44. PRIOR DIRECTIONAL MOVE FILTER
+//====================================================================
+ 
+// Exhaustion at highs needs a prior upward move.
+// Exhaustion at lows needs a prior downward move.
+ 
+exhHavePrior = exhSC.size >= exhPriorMoveBars
+ 
+exhPriorMoveUp =
+    exhHavePrior ?
+    exhSC[0] - exhSC[exhPriorMoveBars - 1] : na
+ 
+exhPriorMoveDown =
+    exhHavePrior ?
+    exhSC[exhPriorMoveBars - 1] - exhSC[0] : na
+ 
+exhBearMoveContext =
+    not exhRequirePriorMove or
+    (
+        not na(exhAtrReference) and
+        not na(exhPriorMoveUp) and
+        exhPriorMoveUp >= exhAtrReference * exhPriorMoveAtr
+    )
+ 
+exhBullMoveContext =
+    not exhRequirePriorMove or
+    (
+        not na(exhAtrReference) and
+        not na(exhPriorMoveDown) and
+        exhPriorMoveDown >= exhAtrReference * exhPriorMoveAtr
+    )
+ 
+//====================================================================
+// 45. EXHAUSTION DETECTION
+//====================================================================
+ 
+exhBearishExhaustion =
+    exhElevatedVolume and
+    not na(exhAtrReference) and
+    exhCandleRange >= exhAtrReference * exhRangeAtr and
+    exhUpperWickFraction >= exhMinWick and
+    exhCloseLocation <= 0.4 and
+    exhBearMoveContext
+ 
+exhBullishExhaustion =
+    exhElevatedVolume and
+    not na(exhAtrReference) and
+    exhCandleRange >= exhAtrReference * exhRangeAtr and
+    exhLowerWickFraction >= exhMinWick and
+    exhCloseLocation >= 0.6 and
+    exhBullMoveContext
+ 
+//====================================================================
+// 46. OPTIONAL FOOTPRINT CONFIRMATION
+//====================================================================
+ 
+exhFp = footprint(rowTicks = 20, valueArea = 70)
+ 
+exhFpAvailable =
+    exhFp.rows.size > 0 and
+    not na(exhFp.volume) and
+    exhFp.volume > 0
+ 
+exhFpDeltaPercent =
+    exhFpAvailable ?
+    abs(exhFp.delta) / exhFp.volume * 100 : 0
+ 
+// Footprint is chart-candle only.
+exhFpUsable =
+    exhIsChart and
+    exhFpAvailable and
+    (not exhSkipEstimated or not exhFp.isEstimated)
+ 
+// Bullish absorption:
+// Sellers are aggressive, but price refuses to continue lower.
+exhBullFootprintAbsorption =
+    exhFpUsable and
+    exhFp.delta < 0 and
+    exhFpDeltaPercent >= exhMinimumDeltaPercent
+ 
+// Bearish absorption:
+// Buyers are aggressive, but price refuses to continue higher.
+exhBearFootprintAbsorption =
+    exhFpUsable and
+    exhFp.delta > 0 and
+    exhFpDeltaPercent >= exhMinimumDeltaPercent
+ 
+//====================================================================
+// 47. ABSORPTION DETECTION
+//====================================================================
+ 
+exhBearishAbsorption =
+    exhElevatedVolume and
+    exhBodyFraction <= exhMaxBody and
+    exhUpperWickFraction >= exhMinWick and
+    exhCloseLocation <= 0.45 and
+    exhBearMoveContext and
+    (
+        not exhUseFootprintAbsorption or
+        not exhIsChart or
+        exhBearFootprintAbsorption
+    )
+ 
+exhBullishAbsorption =
+    exhElevatedVolume and
+    exhBodyFraction <= exhMaxBody and
+    exhLowerWickFraction >= exhMinWick and
+    exhCloseLocation >= 0.55 and
+    exhBullMoveContext and
+    (
+        not exhUseFootprintAbsorption or
+        not exhIsChart or
+        exhBullFootprintAbsorption
+    )
+ 
+//====================================================================
+// 48. EXH / ABS SIGNAL SELECTION
+//====================================================================
+ 
+exhBearBoth =
+    exhShowExhaustion and
+    exhShowAbsorption and
+    exhBearishExhaustion and
+    exhBearishAbsorption
+ 
+exhBullBoth =
+    exhShowExhaustion and
+    exhShowAbsorption and
+    exhBullishExhaustion and
+    exhBullishAbsorption
+ 
+exhBearOnly =
+    exhShowExhaustion and
+    exhBearishExhaustion and
+    not (exhShowAbsorption and exhBearishAbsorption)
+ 
+exhBullOnly =
+    exhShowExhaustion and
+    exhBullishExhaustion and
+    not (exhShowAbsorption and exhBullishAbsorption)
+ 
+absBearOnly =
+    exhShowAbsorption and
+    exhBearishAbsorption and
+    not (exhShowExhaustion and exhBearishExhaustion)
+ 
+absBullOnly =
+    exhShowAbsorption and
+    exhBullishAbsorption and
+    not (exhShowExhaustion and exhBullishExhaustion)
+ 
+// On a higher EXH / ABS timeframe one candle spans many chart bars,
+// so each marker prints once per candle (on the first chart bar where
+// the condition becomes true).
+exhBearBothMark = exhBearBoth and (exhNewBar or not exhBearBoth[1])
+exhBullBothMark = exhBullBoth and (exhNewBar or not exhBullBoth[1])
+exhBearOnlyMark = exhBearOnly and (exhNewBar or not exhBearOnly[1])
+exhBullOnlyMark = exhBullOnly and (exhNewBar or not exhBullOnly[1])
+absBearOnlyMark = absBearOnly and (exhNewBar or not absBearOnly[1])
+absBullOnlyMark = absBullOnly and (exhNewBar or not absBullOnly[1])
+ 
+//====================================================================
+// 49. LIVE EXH / ABS MARKERS
+//====================================================================
+ 
+// mark() is evaluated with the developing candle.
+// The bubble may appear/disappear as the candle evolves.
+ 
+mark(
+    exhBearBothMark,
+    color = exhBothColor,
+    shape = 'dot',
+    place = 'above',
+    size = 'm',
+    name = 'Bearish EXH + ABS',
+    last = smcHistoryCount
+)
+ 
+mark(
+    exhBullBothMark,
+    color = exhBothColor,
+    shape = 'dot',
+    place = 'below',
+    size = 'm',
+    name = 'Bullish EXH + ABS',
+    last = smcHistoryCount
+)
+ 
+mark(
+    exhBearOnlyMark,
+    color = exhBearColor,
+    shape = 'dot',
+    place = 'above',
+    size = 's',
+    name = 'Bearish EXH',
+    last = smcHistoryCount
+)
+ 
+mark(
+    exhBullOnlyMark,
+    color = exhBullColor,
+    shape = 'dot',
+    place = 'below',
+    size = 's',
+    name = 'Bullish EXH',
+    last = smcHistoryCount
+)
+ 
+mark(
+    absBearOnlyMark,
+    color = exhAbsColor,
+    shape = 'dot',
+    place = 'above',
+    size = 's',
+    name = 'Bearish ABS',
+    last = smcHistoryCount
+)
+ 
+mark(
+    absBullOnlyMark,
+    color = exhAbsColor,
+    shape = 'dot',
+    place = 'below',
+    size = 's',
+    name = 'Bullish ABS',
+    last = smcHistoryCount
+)
+ 
+// Store the completed EXH / ABS candle AFTER evaluation.
+if exhEvt
+ 
+    smcPushValue(exhSH, exhEvtHigh, smcStoreCap)
+    smcPushValue(exhSL, exhEvtLow, smcStoreCap)
+    smcPushValue(exhSC, exhEvtClose, smcStoreCap)
+    smcPushValue(exhSV, exhEvtVolume, smcStoreCap)
+ 
+//====================================================================
+// 50. REJECTION BLOCK + CISD SETTINGS
+//====================================================================
+ 
+rbShow = input(true, 'Show Rejection Blocks',
+    group = 'SMC - Rejection Block', legend = false)
+ 
+rbSource = input('Internal', 'Pivot Source',
+    options = ['Internal', 'Swing'], group = 'SMC - Rejection Block', legend = false)
+ 
+rbMinWick = input(0.5, 'Minimum Wick Fraction',
+    min = 0.2, max = 0.9, step = 0.05, group = 'SMC - Rejection Block', legend = false)
+ 
+rbKeepCount = input(3, 'Rejection Blocks To Keep',
+    min = 1, max = 20, group = 'SMC - Rejection Block', legend = false)
+ 
+rbShowLabel = input(true, 'Show RB Label',
+    group = 'SMC - Rejection Block', legend = false)
+ 
+rbConfirmMode = input('Off', 'CISD Confirmation',
+    options = ['Off', 'Highlight', 'Require CISD'], group = 'SMC - Rejection Block', legend = false)
+ 
+rbBullColor = input(#00BCD4, 'Bullish RB',
+    group = 'SMC - Rejection Block', legend = false)
+ 
+rbBearColor = input(#FF9800, 'Bearish RB',
+    group = 'SMC - Rejection Block', legend = false)
+ 
+cisdShow = input(true, 'Show CISD',
+    group = 'SMC - CISD', legend = false)
+ 
+cisdMinBars = input(2, 'Minimum Candles In Delivery Series',
+    min = 1, max = 20, group = 'SMC - CISD', legend = false)
+
+cisdPullbackInput = input(1, 'CISD Pullback Tolerance (Candles)',
+    min = 0, max = 5, group = 'SMC - CISD', legend = false)
+
+cisdOneBarInput = input(true, 'Also Mark 1-Candle Delivery',
+    group = 'SMC - CISD', legend = false)
+
+cisdOneBarMinAtrInput = input(0.5, '1-Candle Delivery Min Range (x ATR)',
+    min = 0, max = 3, step = 0.1, group = 'SMC - CISD', legend = false)
+
+cisdBufferAtrInput = input(0.10, 'CISD Break Buffer (x ATR)',
+    min = 0, max = 1, step = 0.05, group = 'SMC - CISD', legend = false)
+
+cisdValidBarsInput = input(12, 'CISD Delivery Valid Bars',
+    min = 1, max = 100, group = 'SMC - CISD', legend = false)
+
+cisdRangeAtrInput = input(0.0, 'Skip If 20-Bar Range Under (x ATR)',
+    min = 0, max = 10, step = 0.1, group = 'SMC - CISD', legend = false)
+
+cisdAlternateInput = input(true, 'Text On First CISD Of Each Direction Only',
+    group = 'SMC - CISD', legend = false)
+ 
+cisdShowLabel = input(true, 'Show CISD Label',
+    group = 'SMC - CISD', legend = false)
+ 
+cisdConfirmNeedsTouch = input(true, 'Confirm Only If Price Tapped The Zone',
+    group = 'SMC - CISD', legend = false)
+ 
+cisdBullColor = input(#00C2A8, 'Bullish CISD',
+    group = 'SMC - CISD', legend = false)
+ 
+cisdBearColor = input(#FF6B6B, 'Bearish CISD',
+    group = 'SMC - CISD', legend = false)
+ 
+//====================================================================
+// 51. REJECTION BLOCK STATE + HELPERS
+//====================================================================
+ 
+keep rbZones = []
+ 
+keep rbO = []
+keep rbH = []
+keep rbL = []
+keep rbC = []
+keep rbT = []
+ 
+//====================================================================
+// 52. REJECTION BLOCK DETECTION (CUSTOM TIMEFRAME)
+//====================================================================
+ 
+// A rejection block is the wick of a pivot candle.
+// Bearish RB: pivot high candle with a long upper wick (body top -> high).
+// Bullish RB: pivot low candle with a long lower wick (low -> body bottom).
+ 
+rbIsChart = rbTF == 'chart'
+ 
+rbTimeH = tf(rbTF, time)
+rbOpenH = tf(rbTF, open)
+rbHighH = tf(rbTF, high)
+rbLowH = tf(rbTF, low)
+rbCloseH = tf(rbTF, close)
+ 
+rbNewBar = changed(rbTimeH)
+ 
+rbEvtTime = rbIsChart ? time : rbTimeH[1]
+rbEvtOpen = rbIsChart ? open : rbOpenH[1]
+rbEvtHigh = rbIsChart ? high : rbHighH[1]
+rbEvtLow = rbIsChart ? low : rbLowH[1]
+rbEvtClose = rbIsChart ? close : rbCloseH[1]
+ 
+rbEvt =
+    (rbIsChart ? isClosed : rbNewBar) and
+    not na(rbEvtTime) and
+    not na(rbEvtOpen) and
+    not na(rbEvtHigh) and
+    not na(rbEvtLow) and
+    not na(rbEvtClose)
+ 
+if rbEvt
+ 
+    smcPushValue(rbO, rbEvtOpen, smcStoreCap)
+    smcPushValue(rbH, rbEvtHigh, smcStoreCap)
+    smcPushValue(rbL, rbEvtLow, smcStoreCap)
+    smcPushValue(rbC, rbEvtClose, smcStoreCap)
+    smcPushValue(rbT, rbEvtTime, smcStoreCap)
+ 
+rbLeftBars = rbSource == 'Swing' ? smcSwingLength : smcInternalLength
+rbRightBars = rbSource == 'Swing' ? smcSwingRightBars : smcInternalRightBars
+ 
+rbHighPivot = rbShow ? smcStorePivotHigh(rbH, rbLeftBars, rbRightBars, rbEvt) : na
+rbLowPivot = rbShow ? smcStorePivotLow(rbL, rbLeftBars, rbRightBars, rbEvt) : na
+ 
+if rbShow and not na(rbHighPivot)
+ 
+    rbPivotHigh = rbH[rbRightBars]
+    rbPivotLow = rbL[rbRightBars]
+    rbBodyTop = max(rbO[rbRightBars], rbC[rbRightBars])
+    rbRangeHigh = rbPivotHigh - rbPivotLow
+    rbHighLeft = smcBarIndexAt(rbT[rbRightBars], smcTfScan)
+ 
+    if not na(rbHighLeft) and
+        rbRangeHigh > 0 and
+        (rbPivotHigh - rbBodyTop) / rbRangeHigh >= rbMinWick
+ 
+        smcAddZone(
+            rbZones,
+            rbHighLeft,
+            rbPivotHigh,
+            rbBodyTop,
+            -1,
+            smcStyle == 'Monochrome' ? smcMonoBear : rbBearColor,
+            rbKeepCount,
+            'RB',
+            rbConfirmMode,
+            rbShowLabel
+        )
+ 
+if rbShow and not na(rbLowPivot)
+ 
+    rbLowHigh = rbH[rbRightBars]
+    rbLowLow = rbL[rbRightBars]
+    rbBodyBottom = min(rbO[rbRightBars], rbC[rbRightBars])
+    rbRangeLow = rbLowHigh - rbLowLow
+    rbLowLeft = smcBarIndexAt(rbT[rbRightBars], smcTfScan)
+ 
+    if not na(rbLowLeft) and
+        rbRangeLow > 0 and
+        (rbBodyBottom - rbLowLow) / rbRangeLow >= rbMinWick
+ 
+        smcAddZone(
+            rbZones,
+            rbLowLeft,
+            rbBodyBottom,
+            rbLowLow,
+            1,
+            smcStyle == 'Monochrome' ? smcMonoBull : rbBullColor,
+            rbKeepCount,
+            'RB',
+            rbConfirmMode,
+            rbShowLabel
+        )
+ 
+smcPruneZone(rbZones, smcOBMitigation)
+ 
+//====================================================================
+// 53. CISD (CHANGE IN STATE OF DELIVERY) - CUSTOM TIMEFRAME
+//====================================================================
+
+// Bullish CISD: a completed close breaks above the open of the first
+// candle in the active bearish delivery series.
+// Bearish CISD: a completed close breaks below the open of the first
+// candle in the active bullish delivery series.
+// This follows the supplied Pine CISD logic, but processes completed
+// Pravex timeframe events and keeps the existing custom-TF support.
+
+keep cisdBearRunOpen = na
+keep cisdBearRunTime = na
+keep cisdBearRunCount = 0
+keep cisdBearRunGap = 0
+keep cisdBearRunLastIndex = na
+keep cisdBearRunRange = na
+keep cisdBearRunLow = na
+
+keep cisdBullRunOpen = na
+keep cisdBullRunTime = na
+keep cisdBullRunCount = 0
+keep cisdBullRunGap = 0
+keep cisdBullRunLastIndex = na
+keep cisdBullRunRange = na
+keep cisdBullRunHigh = na
+
+keep cisdEventIndex = 0
+keep cisdState = 0
+
+cisdIsChart = cisdTF == 'chart'
+
+cisdTimeH = tf(cisdTF, time)
+cisdOpenH = tf(cisdTF, open)
+cisdCloseH = tf(cisdTF, close)
+cisdHighH = tf(cisdTF, high)
+cisdLowH = tf(cisdTF, low)
+cisdAtrH = tf(cisdTF, atr(atrLength))
+cisdRangeHighH = tf(cisdTF, highest(high, 20))
+cisdRangeLowH = tf(cisdTF, lowest(low, 20))
+
+cisdNewBar = changed(cisdTimeH)
+
+// For a higher timeframe, use the just-completed HTF candle ([1]) only.
+cisdEvtTime = cisdIsChart ? time : cisdTimeH[1]
+cisdEvtOpen = cisdIsChart ? open : cisdOpenH[1]
+cisdEvtClose = cisdIsChart ? close : cisdCloseH[1]
+cisdEvtHigh = cisdIsChart ? high : cisdHighH[1]
+cisdEvtLow = cisdIsChart ? low : cisdLowH[1]
+cisdEvtAtr = cisdIsChart ? atrValue : cisdAtrH[1]
+cisdEvtRangeHigh = cisdIsChart ? highest(high, 20) : cisdRangeHighH[1]
+cisdEvtRangeLow = cisdIsChart ? lowest(low, 20) : cisdRangeLowH[1]
+
+cisdEvt =
+    (cisdIsChart ? isClosed : cisdNewBar) and
+    not na(cisdEvtTime) and
+    not na(cisdEvtOpen) and
+    not na(cisdEvtClose) and
+    not na(cisdEvtHigh) and
+    not na(cisdEvtLow)
+
+if cisdEvt
+
+    cisdEventIndex = cisdEventIndex + 1
+
+    // 1) Update the two delivery series. Opposite candles create a gap;
+    // the series remains the same until the gap exceeds the tolerance.
+    if cisdEvtClose < cisdEvtOpen
+
+        if na(cisdBearRunOpen) or cisdBearRunGap > cisdPullbackInput
+            cisdBearRunOpen = cisdEvtOpen
+            cisdBearRunTime = cisdEvtTime
+            cisdBearRunCount = 0
+            cisdBearRunRange = cisdEvtHigh - cisdEvtLow
+            cisdBearRunLow = cisdEvtLow
+
+        cisdBearRunCount = cisdBearRunCount + 1
+        cisdBearRunLastIndex = cisdEventIndex
+        cisdBearRunGap = 0
+        cisdBearRunLow = na(cisdBearRunLow) ? cisdEvtLow : min(cisdBearRunLow, cisdEvtLow)
+
+    else
+        cisdBearRunGap = cisdBearRunGap + 1
+
+    if cisdEvtClose > cisdEvtOpen
+
+        if na(cisdBullRunOpen) or cisdBullRunGap > cisdPullbackInput
+            cisdBullRunOpen = cisdEvtOpen
+            cisdBullRunTime = cisdEvtTime
+            cisdBullRunCount = 0
+            cisdBullRunRange = cisdEvtHigh - cisdEvtLow
+            cisdBullRunHigh = cisdEvtHigh
+
+        cisdBullRunCount = cisdBullRunCount + 1
+        cisdBullRunLastIndex = cisdEventIndex
+        cisdBullRunGap = 0
+        cisdBullRunHigh = na(cisdBullRunHigh) ? cisdEvtHigh : max(cisdBullRunHigh, cisdEvtHigh)
+
+    else
+        cisdBullRunGap = cisdBullRunGap + 1
+
+    // 2) Determine whether each delivery series is still valid.
+    cisdBearSeriesLive =
+        not na(cisdBearRunOpen) and
+        not na(cisdBearRunLastIndex) and
+        cisdEventIndex - cisdBearRunLastIndex <= cisdValidBarsInput
+
+    cisdBullSeriesLive =
+        not na(cisdBullRunOpen) and
+        not na(cisdBullRunLastIndex) and
+        cisdEventIndex - cisdBullRunLastIndex <= cisdValidBarsInput
+
+    cisdAtrRef = na(cisdEvtAtr) ? 0 : cisdEvtAtr
+    cisdBuffer = cisdBufferAtrInput * cisdAtrRef
+
+    cisdConsolidating =
+        cisdRangeAtrInput > 0 and
+        not na(cisdEvtRangeHigh) and
+        not na(cisdEvtRangeLow) and
+        not na(cisdEvtAtr) and
+        (cisdEvtRangeHigh - cisdEvtRangeLow) < cisdRangeAtrInput * cisdEvtAtr
+
+    // 3) A break through the first run candle's open changes delivery.
+    // Even a break that fails the candle-count filter consumes the old run,
+    // matching the source script's reset behavior.
+    cisdBullCross =
+        cisdBearSeriesLive and
+        cisdEvtClose > cisdBearRunOpen + cisdBuffer
+
+    cisdBearCross =
+        cisdBullSeriesLive and
+        cisdEvtClose < cisdBullRunOpen - cisdBuffer
+
+    cisdBullStrong = cisdBullCross and cisdBearRunCount >= cisdMinBars
+    cisdBearStrong = cisdBearCross and cisdBullRunCount >= cisdMinBars
+
+    cisdBullWeak =
+        cisdBullCross and
+        cisdOneBarInput and
+        cisdBearRunCount == 1 and
+        not na(cisdEvtAtr) and
+        cisdBearRunRange >= cisdOneBarMinAtrInput * cisdEvtAtr
+
+    cisdBearWeak =
+        cisdBearCross and
+        cisdOneBarInput and
+        cisdBullRunCount == 1 and
+        not na(cisdEvtAtr) and
+        cisdBullRunRange >= cisdOneBarMinAtrInput * cisdEvtAtr
+
+    // A one-bar delivery is tagged separately only when it did not also
+    // qualify as a normal CISD (e.g. when the minimum run is set to 1).
+    cisdBullWeakOnly = cisdBullWeak and not cisdBullStrong
+    cisdBearWeakOnly = cisdBearWeak and not cisdBearStrong
+
+    cisdBullSignal = (cisdBullStrong or cisdBullWeakOnly) and not cisdConsolidating
+    cisdBearSignal = (cisdBearStrong or cisdBearWeakOnly) and not cisdConsolidating
+
+    cisdBullFirst = cisdBullSignal and cisdState != 1
+    cisdBearFirst = cisdBearSignal and cisdState != -1
+
+    if cisdBullSignal
+        cisdState = 1
+    else if cisdBearSignal
+        cisdState = -1
+
+    // 4) Draw the CISD at the origin open of the delivery series.
+    if cisdShow and cisdBullSignal
+
+        cisdBullStart = smcBarIndexAt(cisdBearRunTime, smcTfScan)
+        cisdBullDrawColor = smcStyle == 'Monochrome' ? smcMonoBull : cisdBullColor
+
+        if not na(cisdBullStart)
+
+            segment(
+                cisdBullStart,
+                cisdBearRunOpen,
+                index,
+                cisdBearRunOpen,
+                cisdBullDrawColor,
+                1,
+                'dotted',
+                last = smcHistoryCount
+            )
+
+            if cisdShowLabel and (not cisdAlternateInput or cisdBullFirst)
+                label(
+                    cisdBullWeakOnly ? 'CISD 1' : 'CISD',
+                    cisdBearRunOpen,
+                    cisdBullDrawColor,
+                    'above',
+                    x = round((cisdBullStart + index) / 2),
+                    shape = 'none',
+                    size = 'xs',
+                    last = smcHistoryCount
+                )
+
+    // A strong bullish CISD confirms bullish OB / RB zones. The optional
+    // one-candle signal is a visual cue and does not promote those zones.
+    if cisdBullStrong and not cisdConsolidating
+        smcConfirmZones(smcInternalOBZones, 1, cisdBearRunLow, cisdConfirmNeedsTouch)
+        smcConfirmZones(smcSwingOBZones, 1, cisdBearRunLow, cisdConfirmNeedsTouch)
+        smcConfirmZones(rbZones, 1, cisdBearRunLow, cisdConfirmNeedsTouch)
+
+    if cisdShow and cisdBearSignal
+
+        cisdBearStart = smcBarIndexAt(cisdBullRunTime, smcTfScan)
+        cisdBearDrawColor = smcStyle == 'Monochrome' ? smcMonoBear : cisdBearColor
+
+        if not na(cisdBearStart)
+
+            segment(
+                cisdBearStart,
+                cisdBullRunOpen,
+                index,
+                cisdBullRunOpen,
+                cisdBearDrawColor,
+                1,
+                'dotted',
+                last = smcHistoryCount
+            )
+
+            if cisdShowLabel and (not cisdAlternateInput or cisdBearFirst)
+                label(
+                    cisdBearWeakOnly ? 'CISD 1' : 'CISD',
+                    cisdBullRunOpen,
+                    cisdBearDrawColor,
+                    'above',
+                    x = round((cisdBearStart + index) / 2),
+                    shape = 'none',
+                    size = 'xs',
+                    last = smcHistoryCount
+                )
+
+    // A strong bearish CISD confirms bearish OB / RB zones.
+    if cisdBearStrong and not cisdConsolidating
+        smcConfirmZones(smcInternalOBZones, -1, cisdBullRunHigh, cisdConfirmNeedsTouch)
+        smcConfirmZones(smcSwingOBZones, -1, cisdBullRunHigh, cisdConfirmNeedsTouch)
+        smcConfirmZones(rbZones, -1, cisdBullRunHigh, cisdConfirmNeedsTouch)
+
+    // 5) Consume a crossed or expired series, just as the source script does.
+    if cisdBullCross or not cisdBearSeriesLive
+        cisdBearRunOpen = na
+        cisdBearRunTime = na
+        cisdBearRunCount = 0
+        cisdBearRunGap = 0
+        cisdBearRunLastIndex = na
+        cisdBearRunRange = na
+        cisdBearRunLow = na
+
+    if cisdBearCross or not cisdBullSeriesLive
+        cisdBullRunOpen = na
+        cisdBullRunTime = na
+        cisdBullRunCount = 0
+        cisdBullRunGap = 0
+        cisdBullRunLastIndex = na
+        cisdBullRunRange = na
+        cisdBullRunHigh = na
+
+// Right-edge zone text pass. Remove the prior live-positioned tags, then
+// redraw only the active zone labels just beyond the current candles.
+if isLast
+
+    // Remove the prior bar's active-zone drawings before rebuilding them
+    // with their right edge at the current price candle.
+    for smcZoneDrawingCleanupIndex = 0 to 199
+        if smcRightZoneDrawingHandles.size > 0
+            oldZoneDrawingHandle = smcRightZoneDrawingHandles.pop()
+            if not na(oldZoneDrawingHandle)
+                remove(oldZoneDrawingHandle)
+
+    smcDrawRightZoneBoxes(
+        smcInternalOBZones, smcRightZoneDrawingHandles)
+    smcDrawRightZoneBoxes(
+        smcSwingOBZones, smcRightZoneDrawingHandles)
+    smcDrawRightZoneBoxes(
+        rbZones, smcRightZoneDrawingHandles)
+    smcDrawRightZoneBoxes(
+        smcBreakerZones, smcRightZoneDrawingHandles)
+
+    if smcShowFVGIFVG
+        smcDrawRightGapBoxes(
+            smcFVGZones, smcRightZoneDrawingHandles, 'FVG')
+        smcDrawRightGapBoxes(
+            smcIFVGZones, smcRightZoneDrawingHandles, 'IFVG')
+
+
+// END OF ORIGINAL SMC MODULE
+
+//====================================================================
+// 54. INTEGRATED DOL + DIRECTIONAL BIAS MODULE
+//====================================================================
+// This module is integrated into the SMC indicator to avoid running a
+// separate DOL overlay on top of the existing SMC drawings.
+// It reuses the SMC OB timeframe feed for major structure (240 / 4H default)
+// and the SMC Breaker timeframe feed for delivery/liquidity (60 / 1H default).
+// DOL creates no duplicate OB, Breaker, FVG, CISD, structure, or EQH/EQL drawings.
+// The existing SMC visual modules and their settings remain in place.
+
+//====================================================================
+// 1. DOL / BIAS DISPLAY SETTINGS
+//====================================================================
+
+dolShowDashboard = input(false, 'Show DOL / Bias Dashboard', group = 'DOL - Display', legend = false)
+
+dolDashboardPosition = input('bottom right', 'Dashboard Position',
+    options = ['top right', 'top left', 'bottom right', 'bottom left'],
+    group = 'DOL - Display', legend = false)
+
+showPrimaryDOL = input(true, 'Show Primary DOL', group = 'DOL - Display', legend = false)
+showSecondaryDOL = input(true, 'Show Secondary DOL', group = 'DOL - Display', legend = false)
+showNeutralPools = input(true, 'Show Nearest Buy-side / Sell-side When Neutral',
+    group = 'DOL - Display', legend = false)
+showDOLLabels = input(true, 'Show DOL Labels', group = 'DOL - Display', legend = false)
+dolLineWidth = input(2, 'DOL Line Width', min = 1, max = 4, group = 'DOL - Display', legend = false)
+dolLabelSize = input('xs', 'DOL Label Size', options = ['xs', 's', 'm'], group = 'DOL - Display', legend = false)
+dolLabelStaggerBars = input(14, 'DOL Label Spacing (bars)', min = 4, max = 100, group = 'DOL - Display', legend = false)
+
+bullDOLColor = input(#00A878, 'Buy-side DOL Color', group = 'DOL - Display', legend = false)
+bearDOLColor = input(#E04F5F, 'Sell-side DOL Color', group = 'DOL - Display', legend = false)
+secondaryDOLColor = input(#8B929C, 'Secondary DOL Color', group = 'DOL - Display', legend = false)
+showOpposingDOL = input(true, 'Show Opposing Liquidity', group = 'DOL - Display', legend = false)
+opposingDOLColor = input(#A66BCE, 'Opposing Liquidity Color', group = 'DOL - Display', legend = false)
+
+//====================================================================
+// 2. DOL STRUCTURE-CONTEXT SETTINGS
+//====================================================================
+
+// 4H is the main directional context. 1H supplies delivery structure and
+// active liquidity swings. The engine only uses completed HTF candles for
+// pivot confirmation and directional BOS changes.
+
+// DOL reuses the existing SMC data feeds: OB timeframe (4H by default)
+// for major structure, and Breaker timeframe (1H by default) for delivery.
+// No additional hidden SMC timeframe requests are created.
+
+biasPivotLeft = input(50, '4H Swing Left Bars', min = 2, max = 100, group = 'SMC Engine - 4H Structure', legend = false)
+biasPivotRight = input(2, '4H Confirmation Bars', min = 1, max = 20, group = 'SMC Engine - 4H Structure', legend = false)
+
+liquidityPivotLeft = input(20, '1H Swing Left Bars', min = 2, max = 100, group = 'SMC Engine - 1H Liquidity', legend = false)
+liquidityPivotRight = input(2, '1H Confirmation Bars', min = 1, max = 20, group = 'SMC Engine - 1H Liquidity', legend = false)
+
+eqPivotLength = input(3, 'Equal High / Low Pivot Length', min = 1, max = 20, group = 'SMC Engine - Equal Highs / Lows', legend = false)
+eqAtrThreshold = input(0.15, 'Equal High / Low ATR Tolerance', min = 0.01, max = 1.0, step = 0.01, group = 'SMC Engine - Equal Highs / Lows', legend = false)
+
+// 4H remains the primary bias. The optional alignment mode can force a
+// neutral state when the 1H delivery structure disagrees with 4H.
+biasConfirmation = input('4H Primary / 1H Context', 'Bias Validation',
+    options = ['4H Primary / 1H Context', 'Require 4H + 1H Alignment'],
+    group = 'SMC Engine - Validation')
+
+allow1HFallback = input(false, 'Allow 1H Bias When 4H Is Neutral',
+    group = 'SMC Engine - Validation', legend = false)
+
+// Supporting indicators are mirrored internally because separate Pravex
+// indicators do not share their private variables. These modules never draw.
+useCRTValidation = input(true, 'Use CRT Target-Hour Sweeps', group = 'Validation - CRT', legend = false)
+crtTargetZone = input('America/New_York', 'CRT Target-Hour Time Zone', group = 'Validation - CRT', legend = false)
+crtValidSourceBars = input(3, 'CRT Signal Valid Source Bars', min = 1, max = 20, group = 'Validation - CRT', legend = false)
+crtUseBigCandle = input(false, 'Also Use Big-Candle CRT', group = 'Validation - CRT', legend = false)
+crtMaxWickRatio = input(0.25, 'Big-Candle Maximum Wick Ratio', min = 0.01, max = 1, step = 0.01, group = 'Validation - CRT', legend = false)
+
+useSMTValidation = input(true, 'Use SMT Divergence', group = 'Validation - SMT', legend = false)
+smtSymbolA = input.symbol('BTCUSDT', 'Symbol A (must match chart)', group = 'Validation - SMT')
+smtSymbolB = input.symbol('ETHUSDT', 'Symbol B (comparison market)', group = 'Validation - SMT')
+smtPivotLength = input(3, 'SMT Pivot Length', min = 1, max = 20, group = 'Validation - SMT', legend = false)
+smtMaxAge = input(100, 'SMT Maximum Bars Between Swings', min = 5, max = 1000, group = 'Validation - SMT', legend = false)
+smtUse1H = input(true, 'Use 1H SMT', group = 'Validation - SMT', legend = false)
+smtUse4H = input(true, 'Use 4H SMT', group = 'Validation - SMT', legend = false)
+
+useCVDValidation = input(true, 'Use CVD Divergence', group = 'Validation - CVD', legend = false)
+cvdPivotLength = input(3, 'CVD Pivot Length', min = 1, max = 20, group = 'Validation - CVD', legend = false)
+cvdMaxAge = input(60, 'CVD Maximum Bars Between Swings', min = 5, max = 500, group = 'Validation - CVD', legend = false)
+cvdMinSwingAtr = input(0.10, 'CVD Minimum Price Break (ATR)', min = 0, max = 5, step = 0.05, group = 'Validation - CVD', legend = false)
+cvdAtrLength = input(14, 'CVD ATR Length', min = 1, max = 200, group = 'Validation - CVD', legend = false)
+cvdUseChart = input(true, 'Use Chart-Timeframe CVD', group = 'Validation - CVD', legend = false)
+cvdUse1H = input(true, 'Use 1H CVD', group = 'Validation - CVD', legend = false)
+cvdUse4H = input(true, 'Use 4H CVD', group = 'Validation - CVD', legend = false)
+
+validationRecentHours = input(24, 'CRT / SMT / CVD Context Valid Hours', min = 1, max = 168, group = 'DOL - Validation', legend = false)
+
+//====================================================================
+// 3. DOL LIQUIDITY SOURCE SETTINGS
+//====================================================================
+
+usePreviousDay = input(true, 'Previous Day High / Low', group = 'DOL - Liquidity Sources', legend = false)
+previousDayRolloverNY = input(0, 'Previous Day Rollover (NY Hour)', min = 0, max = 23, group = 'DOL - Liquidity Sources', legend = false)
+usePreviousWeek = input(true, 'Previous Week High / Low', group = 'DOL - Liquidity Sources', legend = false)
+useAsiaSession = input(true, 'Asia Session High / Low', group = 'DOL - Liquidity Sources', legend = false)
+useLondonSession = input(true, 'London Session High / Low', group = 'DOL - Liquidity Sources', legend = false)
+useNYPreMarket = input(true, 'NY Pre-Market High / Low', group = 'DOL - Liquidity Sources', legend = false)
+useFourHourSwings = input(true, 'Active 4H Swing High / Low', group = 'DOL - Liquidity Sources', legend = false)
+useOneHourSwings = input(true, 'Active 1H Swing High / Low', group = 'DOL - Liquidity Sources', legend = false)
+useEqualHighLow = input(true, 'Equal Highs / Equal Lows', group = 'DOL - Liquidity Sources', legend = false)
+dolMergeATR = input(0.15, 'Merge Nearby Liquidity Pools (ATR)', min = 0, max = 1.0, step = 0.05, group = 'DOL - Liquidity Sources', legend = false)
+
+// Source weights establish priority; distance is a penalty, not the only ranking rule.
+priorityWeekly = input(100, 'Weekly Liquidity Priority', min = 1, max = 150, group = 'DOL - Ranking', legend = false)
+priorityDaily = input(92, 'Daily Liquidity Priority', min = 1, max = 150, group = 'DOL - Ranking', legend = false)
+priorityFourHour = input(88, '4H Swing Priority', min = 1, max = 150, group = 'DOL - Ranking', legend = false)
+priorityEqual = input(86, 'Equal High / Low Priority', min = 1, max = 150, group = 'DOL - Ranking', legend = false)
+prioritySession = input(78, 'Session Liquidity Priority', min = 1, max = 150, group = 'DOL - Ranking', legend = false)
+priorityOneHour = input(70, '1H Swing Priority', min = 1, max = 150, group = 'DOL - Ranking', legend = false)
+dolDistancePenalty = input(5, 'Distance Penalty Per 1H ATR', min = 0, max = 20, step = 0.5, group = 'DOL - Ranking', legend = false)
+dolConfluenceBonus = input(6, 'Nearby Confluence Bonus', min = 0, max = 20, step = 1, group = 'DOL - Ranking', legend = false)
+dolValidationConfirmedBonus = input(2, 'Confirmed SMT / CVD Support Bonus', min = 0, max = 5, step = 1, group = 'DOL - Ranking', legend = false)
+dolValidationLiveBonus = input(1, 'Live SMT / CVD Support Bonus', min = 0, max = 3, step = 1, group = 'DOL - Ranking', legend = false)
+
+// Session windows are copied from the corrected Sessions + CRT v5 script.
+// Asia: 20:00-00:00 America/New_York.
+// London: 03:00-11:30 America/New_York.
+// The same IANA timezone is used by all NY day/week and CRT target-hour logic.
+// NY pre-market remains a separate DOL pool (04:00-09:30); it is not NY Cash/OR.
+asiaSessionHours = input('2000-0000', 'Asia Session Hours', group = 'DOL - Session Times', legend = false)
+asiaSessionZone = input('America/New_York', 'Asia Session Time Zone', group = 'DOL - Session Times', legend = false)
+londonSessionHours = input('0300-1130', 'London Session Hours', group = 'DOL - Session Times', legend = false)
+londonSessionZone = input('America/New_York', 'London Session Time Zone', group = 'DOL - Session Times', legend = false)
+
+// NY premarket is a separate DOL liquidity source; the Sessions indicator
+// displays NY Cash and NY Opening Range instead, so this window stays separate.
+nyPreMarketHours = input('0400-0930', 'NY Pre-Market Hours', group = 'DOL - Session Times', legend = false)
+nyPreMarketZone = input('America/New_York', 'NY Pre-Market Time Zone', group = 'DOL - Session Times', legend = false)
+
+// Candidate selection uses source priority, distance from price (in 1H ATRs),
+// and nearby confluence. The score ranks objectives; it is not a probability.
+// When bias is Neutral, buy-side and sell-side objectives are shown separately.
+
+//====================================================================
+// 4. SMC ENGINE HELPERS — SAME PIVOT METHOD AS THE SMC INDICATOR
+//====================================================================
+
+dolPushValue(arr, value, cap) =>
+    arr.unshift(value)
+    if arr.size > cap
+        arr.pop()
+    arr.size
+
+dolStorePivotHigh(arr, leftBars, rightBars, evt) =>
+    result = na
+    if evt and arr.size >= leftBars + rightBars + 1
+        candidate = arr[rightBars]
+        isPivot = true
+        for rightScan = 0 to rightBars - 1
+            if arr[rightScan] >= candidate
+                isPivot = false
+        for leftScan = rightBars + 1 to rightBars + leftBars
+            if arr[leftScan] > candidate
+                isPivot = false
+        if isPivot
+            result = candidate
+    result
+
+dolStorePivotLow(arr, leftBars, rightBars, evt) =>
+    result = na
+    if evt and arr.size >= leftBars + rightBars + 1
+        candidate = arr[rightBars]
+        isPivot = true
+        for rightScan = 0 to rightBars - 1
+            if arr[rightScan] <= candidate
+                isPivot = false
+        for leftScan = rightBars + 1 to rightBars + leftBars
+            if arr[leftScan] < candidate
+                isPivot = false
+        if isPivot
+            result = candidate
+    result
+
+// Inserts buy-side or sell-side candidates into a two-level quality ranking.
+// Source priority is reduced by distance in 1H ATRs. Nearby sources merge
+// into one confluence pool and receive an additional score bonus.
+dolRankCandidate(candidatePrice, candidateName, candidatePriority, referencePrice, mergeDistance,
+    firstPrice, firstName, firstScore,
+    secondPrice, secondName, secondScore) =>
+
+    newFirstPrice = firstPrice
+    newFirstName = firstName
+    newFirstScore = firstScore
+    newSecondPrice = secondPrice
+    newSecondName = secondName
+    newSecondScore = secondScore
+
+    candidateDistance = abs(candidatePrice - referencePrice)
+    rankingAtr = max(dolRankingATR, 0.00000001)
+    candidateScore = candidatePriority - min(40, candidateDistance / rankingAtr * dolDistancePenalty)
+    nearFirst = not na(newFirstPrice) and abs(candidatePrice - newFirstPrice) <= mergeDistance
+    nearSecond = not na(newSecondPrice) and abs(candidatePrice - newSecondPrice) <= mergeDistance
+
+    if nearFirst
+        if na(newFirstScore) or candidateScore > newFirstScore
+            newFirstPrice = candidatePrice
+        newFirstName = newFirstName + ' + ' + candidateName
+        newFirstScore = max(newFirstScore, candidateScore) + dolConfluenceBonus
+    else if nearSecond
+        if na(newSecondScore) or candidateScore > newSecondScore
+            newSecondPrice = candidatePrice
+        newSecondName = newSecondName + ' + ' + candidateName
+        newSecondScore = max(newSecondScore, candidateScore) + dolConfluenceBonus
+    else if na(newFirstScore) or candidateScore > newFirstScore
+        newSecondPrice = newFirstPrice
+        newSecondName = newFirstName
+        newSecondScore = newFirstScore
+        newFirstPrice = candidatePrice
+        newFirstName = candidateName
+        newFirstScore = candidateScore
+    else if na(newSecondScore) or candidateScore > newSecondScore
+        newSecondPrice = candidatePrice
+        newSecondName = candidateName
+        newSecondScore = candidateScore
+
+    if not na(newSecondScore) and not na(newFirstScore) and newSecondScore > newFirstScore
+        swapPrice = newFirstPrice
+        swapName = newFirstName
+        swapScore = newFirstScore
+        newFirstPrice = newSecondPrice
+        newFirstName = newSecondName
+        newFirstScore = newSecondScore
+        newSecondPrice = swapPrice
+        newSecondName = swapName
+        newSecondScore = swapScore
+
+    [newFirstPrice, newFirstName, newFirstScore,
+     newSecondPrice, newSecondName, newSecondScore]
+
+//====================================================================
+// 5. PERSISTENT HIDDEN SMC ENGINE STATE
+//====================================================================
+
+storeCap = 800
+
+// 4H SMC structure state.
+keep biasHighs = []
+keep biasLows = []
+keep biasTimes = []
+keep biasSwingHigh = na
+keep biasSwingLow = na
+keep biasSwingHighTime = na
+keep biasSwingLowTime = na
+keep biasHighBroken = false
+keep biasLowBroken = false
+keep biasHighSwept = false
+keep biasLowSwept = false
+keep biasDirection = 0
+
+// 1H SMC liquidity / Strong-Weak state.
+keep liquidityHighs = []
+keep liquidityLows = []
+keep liquidityCloses = []
+keep liquidityTimes = []
+keep liquiditySwingHigh = na
+keep liquiditySwingLow = na
+keep liquiditySwingHighTime = na
+keep liquiditySwingLowTime = na
+keep liquidityHighBroken = false
+keep liquidityLowBroken = false
+keep liquidityHighSwept = false
+keep liquidityLowSwept = false
+keep liquidityDirection = 0
+
+// Equal high / low state, formed from confirmed 1H pivots.
+keep priorLiquidityPivotHigh = na
+keep priorLiquidityPivotLow = na
+keep equalHighLevel = na
+keep equalLowLevel = na
+keep equalHighTaken = false
+keep equalLowTaken = false
+
+// DOL drawing handles. No SMC structure or zone drawings are created.
+keep primaryDOLLine = na
+keep secondaryDOLLine = na
+keep opposingDOLLine = na
+keep neutralBuyLine = na
+keep neutralSellLine = na
+keep primaryDOLTag = na
+keep secondaryDOLTag = na
+keep opposingDOLTag = na
+keep neutralBuyTag = na
+keep neutralSellTag = na
+
+//====================================================================
+// 6. MAJOR STRUCTURE ENGINE — REUSES THE EXISTING SMC OB-TF FEED
+//====================================================================
+
+// The SMC indicator already requests smcObTimeH / OHLC using obTF.
+// By default obTF = 240 (4H). DOL reuses that stream instead of issuing
+// another 4H request or drawing duplicate SMC structure.
+
+biasIsChart = smcObIsChart
+biasTimeH = smcObTimeH
+biasHighH = smcObHighH
+biasLowH = smcObLowH
+biasCloseH = smcObCloseH
+biasLiveHigh = smcObIsChart ? high : smcObHighH
+biasLiveLow = smcObIsChart ? low : smcObLowH
+biasNewBar = smcObNewBar
+
+biasEventTime = smcObEvtTime
+biasEventHigh = smcObEvtHigh
+biasEventLow = smcObEvtLow
+biasEventClose = smcObEvtClose
+biasEvent = smcObEvt
+
+if biasEvent
+    dolPushValue(biasHighs, biasEventHigh, storeCap)
+    dolPushValue(biasLows, biasEventLow, storeCap)
+    dolPushValue(biasTimes, biasEventTime, storeCap)
+
+biasNewPivotHigh = dolStorePivotHigh(biasHighs, biasPivotLeft, biasPivotRight, biasEvent)
+biasNewPivotLow = dolStorePivotLow(biasLows, biasPivotLeft, biasPivotRight, biasEvent)
+
+if not na(biasNewPivotHigh)
+    biasSwingHigh = biasNewPivotHigh
+    biasSwingHighTime = biasTimes[biasPivotRight]
+    biasHighBroken = false
+    biasHighSwept = false
+
+if not na(biasNewPivotLow)
+    biasSwingLow = biasNewPivotLow
+    biasSwingLowTime = biasTimes[biasPivotRight]
+    biasLowBroken = false
+    biasLowSwept = false
+
+// Structural bias changes only after a completed major-TF candle closes
+// beyond the latest confirmed swing. Wick-only breaches do not flip bias.
+biasBullBreak =
+    not na(biasSwingHigh) and
+    not biasHighBroken and
+    biasEvent and
+    biasEventTime > biasSwingHighTime and
+    biasEventClose > biasSwingHigh
+
+biasBearBreak =
+    not na(biasSwingLow) and
+    not biasLowBroken and
+    biasEvent and
+    biasEventTime > biasSwingLowTime and
+    biasEventClose < biasSwingLow
+
+if biasBullBreak
+    biasHighBroken = true
+    biasHighSwept = true
+    biasDirection = 1
+
+if biasBearBreak
+    biasLowBroken = true
+    biasLowSwept = true
+    biasDirection = -1
+
+biasHighSweepNow =
+    not na(biasSwingHigh) and
+    not biasHighSwept and
+    not biasHighBroken and
+    time > biasSwingHighTime and
+    biasLiveHigh > biasSwingHigh
+
+biasLowSweepNow =
+    not na(biasSwingLow) and
+    not biasLowSwept and
+    not biasLowBroken and
+    time > biasSwingLowTime and
+    biasLiveLow < biasSwingLow
+
+if biasHighSweepNow
+    biasHighSwept = true
+
+if biasLowSweepNow
+    biasLowSwept = true
+
+//====================================================================
+// 7. DELIVERY / LIQUIDITY ENGINE — REUSES THE EXISTING SMC BREAKER-TF FEED
+//====================================================================
+
+// The SMC indicator already requests smcBreakerTimeH / OHLC using breakerTF.
+// By default breakerTF = 60 (1H). This section stores those completed bars
+// locally for DOL pivots and reuses the same live feed for sweeps and CRT.
+
+liquidityIsChart = smcBreakerIsChart
+liquidityTimeH = smcBreakerTimeH
+liquidityHighH = smcBreakerHighH
+liquidityLowH = smcBreakerLowH
+liquidityCloseH = smcBreakerCloseH
+liquidityNewBar = smcBreakerNewBar
+
+liquidityLiveHigh = smcBreakerIsChart ? high : smcBreakerHighH
+liquidityLiveLow = smcBreakerIsChart ? low : smcBreakerLowH
+
+liquidityEventTime = smcBreakerEvtTime
+liquidityEventHigh = smcBreakerEvtHigh
+liquidityEventLow = smcBreakerEvtLow
+liquidityEventClose = smcBreakerEvtClose
+liquidityEvent = smcBreakerEvt
+
+if liquidityEvent
+    dolPushValue(liquidityHighs, liquidityEventHigh, storeCap)
+    dolPushValue(liquidityLows, liquidityEventLow, storeCap)
+    dolPushValue(liquidityCloses, liquidityEventClose, storeCap)
+    dolPushValue(liquidityTimes, liquidityEventTime, storeCap)
+
+liquidityAtrH = smcStoreATR(liquidityHighs, liquidityLows, liquidityCloses, 14, 0)
+dolRankingATRRaw = liquidityAtrH
+dolRankingATR = na(dolRankingATRRaw) ? atr(14) : dolRankingATRRaw
+
+dolLiquidityNewPivotHigh = dolStorePivotHigh(
+    liquidityHighs, liquidityPivotLeft, liquidityPivotRight, liquidityEvent)
+dolLiquidityNewPivotLow = dolStorePivotLow(
+    liquidityLows, liquidityPivotLeft, liquidityPivotRight, liquidityEvent)
+
+eqNewPivotHigh = dolStorePivotHigh(
+    liquidityHighs, eqPivotLength, eqPivotLength, liquidityEvent)
+eqNewPivotLow = dolStorePivotLow(
+    liquidityLows, eqPivotLength, eqPivotLength, liquidityEvent)
+
+if not na(dolLiquidityNewPivotHigh)
+    liquiditySwingHigh = dolLiquidityNewPivotHigh
+    liquiditySwingHighTime = liquidityTimes[liquidityPivotRight]
+    liquidityHighBroken = false
+    liquidityHighSwept = false
+
+if not na(dolLiquidityNewPivotLow)
+    liquiditySwingLow = dolLiquidityNewPivotLow
+    liquiditySwingLowTime = liquidityTimes[liquidityPivotRight]
+    liquidityLowBroken = false
+    liquidityLowSwept = false
+
+liquidityBullBreak =
+    not na(liquiditySwingHigh) and
+    not liquidityHighBroken and
+    liquidityEvent and
+    liquidityEventTime > liquiditySwingHighTime and
+    liquidityEventClose > liquiditySwingHigh
+
+liquidityBearBreak =
+    not na(liquiditySwingLow) and
+    not liquidityLowBroken and
+    liquidityEvent and
+    liquidityEventTime > liquiditySwingLowTime and
+    liquidityEventClose < liquiditySwingLow
+
+if liquidityBullBreak
+    liquidityHighBroken = true
+    liquidityHighSwept = true
+    liquidityDirection = 1
+
+if liquidityBearBreak
+    liquidityLowBroken = true
+    liquidityLowSwept = true
+    liquidityDirection = -1
+
+liquidityHighSweepNow =
+    not na(liquiditySwingHigh) and
+    not liquidityHighSwept and
+    not liquidityHighBroken and
+    time > liquiditySwingHighTime and
+    liquidityLiveHigh > liquiditySwingHigh
+
+liquidityLowSweepNow =
+    not na(liquiditySwingLow) and
+    not liquidityLowSwept and
+    not liquidityLowBroken and
+    time > liquiditySwingLowTime and
+    liquidityLiveLow < liquiditySwingLow
+
+if liquidityHighSweepNow
+    liquidityHighSwept = true
+
+if liquidityLowSweepNow
+    liquidityLowSwept = true
+
+// Equal highs / lows use confirmed liquidity-TF pivots and the ATR tolerance.
+if not na(eqNewPivotHigh)
+    eqPivotHighAtr = liquidityAtrH
+    if not na(priorLiquidityPivotHigh) and not na(eqPivotHighAtr)
+        if abs(eqNewPivotHigh - priorLiquidityPivotHigh) <= eqPivotHighAtr * eqAtrThreshold
+            equalHighLevel = (eqNewPivotHigh + priorLiquidityPivotHigh) / 2
+            equalHighTaken = false
+    priorLiquidityPivotHigh = eqNewPivotHigh
+
+if not na(eqNewPivotLow)
+    eqPivotLowAtr = liquidityAtrH
+    if not na(priorLiquidityPivotLow) and not na(eqPivotLowAtr)
+        if abs(eqNewPivotLow - priorLiquidityPivotLow) <= eqPivotLowAtr * eqAtrThreshold
+            equalLowLevel = (eqNewPivotLow + priorLiquidityPivotLow) / 2
+            equalLowTaken = false
+    priorLiquidityPivotLow = eqNewPivotLow
+
+if not na(equalHighLevel) and liquidityLiveHigh > equalHighLevel
+    equalHighTaken = true
+
+if not na(equalLowLevel) and liquidityLiveLow < equalLowLevel
+    equalLowTaken = true
+
+//====================================================================
+// 8. DAILY / WEEKLY EXTERNAL LIQUIDITY
+//====================================================================
+
+// Previous-day levels use the same New York trading-day calculation
+// as the user's 'Sessions (NY time boxes)' indicator. This avoids relying
+// on the exchange/provider's 1D candle boundary, which may differ from NY.
+// For an exact match, use the same chart timeframe and same rollover hour
+// in both indicators. Default rollover is 00:00 New York.
+
+pdhAdjustedTime = time + (previousDayRolloverNY == 0 ? 0 : 24 - previousDayRolloverNY) * 3600000
+
+pdhDayKey =
+    year('America/New_York', pdhAdjustedTime) * 10000 +
+    month('America/New_York', pdhAdjustedTime) * 100 +
+    day('America/New_York', pdhAdjustedTime)
+
+pdhNewNYDay = pdhDayKey != pdhDayKey[1]
+
+keep pdhCurrentDayHigh = na
+keep pdhCurrentDayLow = na
+keep pdhPreviousDayHigh = na
+keep pdhPreviousDayLow = na
+
+if isFirst
+    pdhCurrentDayHigh = high
+    pdhCurrentDayLow = low
+
+else if pdhNewNYDay
+    // Finalize the just-completed New York trading day.
+    pdhPreviousDayHigh = pdhCurrentDayHigh
+    pdhPreviousDayLow = pdhCurrentDayLow
+
+    // Begin tracking the new New York trading day.
+    pdhCurrentDayHigh = high
+    pdhCurrentDayLow = low
+
+else
+    pdhCurrentDayHigh = na(pdhCurrentDayHigh) ? high : max(pdhCurrentDayHigh, high)
+    pdhCurrentDayLow = na(pdhCurrentDayLow) ? low : min(pdhCurrentDayLow, low)
+
+previousDayHigh = pdhPreviousDayHigh
+previousDayLow = pdhPreviousDayLow
+currentDayHigh = pdhCurrentDayHigh
+currentDayLow = pdhCurrentDayLow
+
+// A prior-day pool remains untaken only while the current NY day has not
+// traded through it. These tests use the same aggregated chart-candle range
+// as the Sessions indicator's PDH / PDL calculation.
+pdhUntaken = not na(previousDayHigh) and not na(currentDayHigh) and currentDayHigh < previousDayHigh
+pdlUntaken = not na(previousDayLow) and not na(currentDayLow) and currentDayLow > previousDayLow
+
+// Previous-week levels use the same New York calendar-week accumulator
+// as the Sessions indicator. This removes a separate 1W data request and
+// keeps weekly liquidity aligned to chart candles.
+dolNYWeekKey = year('America/New_York') * 100 + week('America/New_York')
+dolNewNYWeek = dolNYWeekKey != dolNYWeekKey[1]
+
+keep dolCurrentWeekHigh = na
+keep dolCurrentWeekLow = na
+keep dolPreviousWeekHigh = na
+keep dolPreviousWeekLow = na
+
+if isFirst
+    dolCurrentWeekHigh = high
+    dolCurrentWeekLow = low
+else if dolNewNYWeek
+    dolPreviousWeekHigh = dolCurrentWeekHigh
+    dolPreviousWeekLow = dolCurrentWeekLow
+    dolCurrentWeekHigh = high
+    dolCurrentWeekLow = low
+else
+    dolCurrentWeekHigh = na(dolCurrentWeekHigh) ? high : max(dolCurrentWeekHigh, high)
+    dolCurrentWeekLow = na(dolCurrentWeekLow) ? low : min(dolCurrentWeekLow, low)
+
+previousWeekHigh = dolPreviousWeekHigh
+previousWeekLow = dolPreviousWeekLow
+currentWeekHigh = dolCurrentWeekHigh
+currentWeekLow = dolCurrentWeekLow
+
+pwhUntaken = not na(previousWeekHigh) and not na(currentWeekHigh) and currentWeekHigh < previousWeekHigh
+pwlUntaken = not na(previousWeekLow) and not na(currentWeekLow) and currentWeekLow > previousWeekLow
+
+//====================================================================
+// 9. ASIA / LONDON / NY PRE-MARKET RANGE ENGINE
+//====================================================================
+
+// Session highs/lows are calculated from chart candles only. Use an
+// intraday chart (preferably 15m or lower) for accurate session ranges.
+// The range becomes a DOL candidate only after its session has closed.
+
+asiaSessionTime = session(asiaSessionHours, asiaSessionZone) ? time : na
+asiaInSession = not na(asiaSessionTime)
+asiaSessionStart = asiaInSession and not asiaInSession[1]
+asiaSessionEnd = not asiaInSession and asiaInSession[1]
+
+keep asiaRangeHigh = na
+keep asiaRangeLow = na
+keep asiaRangeReady = false
+keep asiaRangeHighTaken = false
+keep asiaRangeLowTaken = false
+
+if asiaSessionStart
+    asiaRangeHigh = high
+    asiaRangeLow = low
+    asiaRangeReady = false
+    asiaRangeHighTaken = false
+    asiaRangeLowTaken = false
+else if asiaInSession
+    asiaRangeHigh = na(asiaRangeHigh) ? high : max(asiaRangeHigh, high)
+    asiaRangeLow = na(asiaRangeLow) ? low : min(asiaRangeLow, low)
+
+if asiaSessionEnd
+    asiaRangeReady = true
+
+if asiaRangeReady and not asiaInSession
+    if not na(asiaRangeHigh) and high > asiaRangeHigh
+        asiaRangeHighTaken = true
+    if not na(asiaRangeLow) and low < asiaRangeLow
+        asiaRangeLowTaken = true
+
+londonSessionTime = session(londonSessionHours, londonSessionZone) ? time : na
+londonInSession = not na(londonSessionTime)
+londonSessionStart = londonInSession and not londonInSession[1]
+londonSessionEnd = not londonInSession and londonInSession[1]
+
+keep londonRangeHigh = na
+keep londonRangeLow = na
+keep londonRangeReady = false
+keep londonRangeHighTaken = false
+keep londonRangeLowTaken = false
+
+if londonSessionStart
+    londonRangeHigh = high
+    londonRangeLow = low
+    londonRangeReady = false
+    londonRangeHighTaken = false
+    londonRangeLowTaken = false
+else if londonInSession
+    londonRangeHigh = na(londonRangeHigh) ? high : max(londonRangeHigh, high)
+    londonRangeLow = na(londonRangeLow) ? low : min(londonRangeLow, low)
+
+if londonSessionEnd
+    londonRangeReady = true
+
+if londonRangeReady and not londonInSession
+    if not na(londonRangeHigh) and high > londonRangeHigh
+        londonRangeHighTaken = true
+    if not na(londonRangeLow) and low < londonRangeLow
+        londonRangeLowTaken = true
+
+nyPreMarketTime = session(nyPreMarketHours, nyPreMarketZone) ? time : na
+nyPreMarketInSession = not na(nyPreMarketTime)
+nyPreMarketStart = nyPreMarketInSession and not nyPreMarketInSession[1]
+nyPreMarketEnd = not nyPreMarketInSession and nyPreMarketInSession[1]
+
+keep nyPreMarketHigh = na
+keep nyPreMarketLow = na
+keep nyPreMarketReady = false
+keep nyPreMarketHighTaken = false
+keep nyPreMarketLowTaken = false
+
+if nyPreMarketStart
+    nyPreMarketHigh = high
+    nyPreMarketLow = low
+    nyPreMarketReady = false
+    nyPreMarketHighTaken = false
+    nyPreMarketLowTaken = false
+else if nyPreMarketInSession
+    nyPreMarketHigh = na(nyPreMarketHigh) ? high : max(nyPreMarketHigh, high)
+    nyPreMarketLow = na(nyPreMarketLow) ? low : min(nyPreMarketLow, low)
+
+if nyPreMarketEnd
+    nyPreMarketReady = true
+
+if nyPreMarketReady and not nyPreMarketInSession
+    if not na(nyPreMarketHigh) and high > nyPreMarketHigh
+        nyPreMarketHighTaken = true
+    if not na(nyPreMarketLow) and low < nyPreMarketLow
+        nyPreMarketLowTaken = true
+
+//====================================================================
+// 10. HIDDEN CRT VALIDATION — MIRRORS THE USER'S TARGET-HOUR TEST
+//====================================================================
+
+// CRT shares the Liquidity / Delivery timeframe data feed (1H by default).
+// This avoids a duplicate timeframe request while preserving the target-hour test.
+crtSourceTime = liquidityTimeH
+crtSourceHigh = liquidityHighH
+crtSourceLow = liquidityLowH
+crtSourceClose = liquidityCloseH
+crtSourceNewBar = liquidityNewBar
+
+keep crtSourceDuration = 60 * 60 * 1000
+if crtSourceNewBar and not na(crtSourceTime[1]) and crtSourceTime > crtSourceTime[1]
+    crtSourceDuration = crtSourceTime - crtSourceTime[1]
+
+keep crtPendingHigh = na
+keep crtPendingLow = na
+keep crtPendingTarget = false
+keep crtLastDirection = 0
+keep crtLastSignalTime = na
+
+if not useCRTValidation
+    crtPendingHigh = na
+    crtPendingLow = na
+    crtPendingTarget = false
+
+crtTargetHighSweep = false
+crtTargetLowSweep = false
+
+if useCRTValidation and crtSourceNewBar and not na(crtSourceTime[1])
+
+    completedTime = crtSourceTime[1]
+    completedHigh = crtSourceHigh[1]
+    completedLow = crtSourceLow[1]
+    completedClose = crtSourceClose[1]
+
+    if crtPendingTarget and
+        not na(crtPendingHigh) and
+        not na(crtPendingLow) and
+        not na(completedHigh) and
+        not na(completedLow) and
+        not na(completedClose)
+
+        crtTargetHighSweep = completedHigh > crtPendingHigh and completedClose < crtPendingHigh
+        crtTargetLowSweep = completedLow < crtPendingLow and completedClose > crtPendingLow
+
+        if crtTargetHighSweep and not crtTargetLowSweep
+            crtLastDirection = -1
+            crtLastSignalTime = completedTime
+        else if crtTargetLowSweep and not crtTargetHighSweep
+            crtLastDirection = 1
+            crtLastSignalTime = completedTime
+        else if crtTargetHighSweep and crtTargetLowSweep
+            crtLastDirection = 0
+            crtLastSignalTime = completedTime
+
+        crtPendingHigh = na
+        crtPendingLow = na
+        crtPendingTarget = false
+
+    completedHour = hour(crtTargetZone, completedTime)
+    if completedHour == 6 or completedHour == 10 or completedHour == 14
+        crtPendingHigh = completedHigh
+        crtPendingLow = completedLow
+        crtPendingTarget = true
+
+
+// Optional big-candle CRT follows the supplied one-chart-candle reference rule.
+keep crtBigReferenceHigh = na
+keep crtBigReferenceLow = na
+keep crtBigReferenceIndex = na
+keep crtBigLastDirection = 0
+keep crtBigLastSignalTime = na
+
+crtUpperWick = high - max(open, close)
+crtLowerWick = min(open, close) - low
+crtTotalWick = crtUpperWick + crtLowerWick
+crtTotalRange = high - low
+crtBigReferenceEligible = crtTotalRange > 0 and crtTotalWick / crtTotalRange <= crtMaxWickRatio
+
+if useCRTValidation and crtUseBigCandle and isClosed
+
+    if not na(crtBigReferenceIndex) and index == crtBigReferenceIndex + 1
+
+        bigHighSweep = high > crtBigReferenceHigh and close < crtBigReferenceHigh and close < open
+        bigLowSweep = low < crtBigReferenceLow and close > crtBigReferenceLow and close > open
+
+        if bigHighSweep and not bigLowSweep
+            crtBigLastDirection = -1
+            crtBigLastSignalTime = time
+        else if bigLowSweep and not bigHighSweep
+            crtBigLastDirection = 1
+            crtBigLastSignalTime = time
+        else if bigHighSweep and bigLowSweep
+            crtBigLastDirection = 0
+            crtBigLastSignalTime = time
+
+        crtBigReferenceHigh = na
+        crtBigReferenceLow = na
+        crtBigReferenceIndex = na
+
+    if crtBigReferenceEligible
+        crtBigReferenceHigh = high
+        crtBigReferenceLow = low
+        crtBigReferenceIndex = index
+
+crtContextValidMs = validationRecentHours * 60 * 60 * 1000
+crtTargetRecent = useCRTValidation and not na(crtLastSignalTime) and time - crtLastSignalTime <= crtValidSourceBars * max(crtSourceDuration, 1)
+crtBigRecent = useCRTValidation and crtUseBigCandle and not na(crtBigLastSignalTime) and time - crtBigLastSignalTime <= crtContextValidMs
+crtBullRecent = (crtTargetRecent and crtLastDirection == 1) or (crtBigRecent and crtBigLastDirection == 1)
+crtBearRecent = (crtTargetRecent and crtLastDirection == -1) or (crtBigRecent and crtBigLastDirection == -1)
+crtContextText = crtBullRecent and not crtBearRecent ? 'BULLISH SWEEP' : crtBearRecent and not crtBullRecent ? 'BEARISH SWEEP' : crtBullRecent and crtBearRecent ? 'MIXED SWEEPS' : 'NO RECENT SWEEP'
+
+//====================================================================
+// 11. HIDDEN SMT VALIDATION — MIRRORS THE SUPPLIED BTC / ETH SMT LOGIC
+//====================================================================
+
+smtSide(isHigh, pv, pt, otherAtPivot, liveOwner, liveOther, dur, nowTime, maxBars, on) =>
+
+    keep previousOwnerPivot = na
+    keep previousOtherAtPivot = na
+    keep previousPivotTime = na
+    keep lastProcessedPivotTime = na
+
+    confirmed = false
+
+    // Do not advance the stored swing pair unless both markets have a value
+    // for the same pivot timestamp. Missing comparison data must not erase
+    // the last usable SMT reference.
+    if on and not na(pv) and pv > 0 and not na(pt) and not na(otherAtPivot) and pt != lastProcessedPivotTime
+
+        lastProcessedPivotTime = pt
+
+        ageOk = not na(previousPivotTime) and pt > previousPivotTime and
+            not na(dur) and dur > 0 and pt - previousPivotTime <= maxBars * dur
+
+        if ageOk and not na(previousOwnerPivot) and not na(previousOtherAtPivot)
+            confirmed = isHigh ?
+                (pv > previousOwnerPivot and otherAtPivot < previousOtherAtPivot) :
+                (pv < previousOwnerPivot and otherAtPivot > previousOtherAtPivot)
+
+        previousOwnerPivot = pv
+        previousOtherAtPivot = otherAtPivot
+        previousPivotTime = pt
+
+    liveDivergence = false
+
+    if on and not na(previousOwnerPivot) and not na(previousOtherAtPivot) and
+        not na(previousPivotTime) and not na(liveOwner) and not na(liveOther) and
+        not na(nowTime) and not na(dur) and dur > 0 and
+        nowTime >= previousPivotTime and nowTime - previousPivotTime <= maxBars * dur
+
+        ownerTook = isHigh ? liveOwner > previousOwnerPivot : liveOwner < previousOwnerPivot
+        otherTook = isHigh ? liveOther > previousOtherAtPivot : liveOther < previousOtherAtPivot
+        // Symbol A is the chart/primary market. A divergence only belongs to
+        // A when A takes its prior swing and comparison Symbol B does not.
+        liveDivergence = ownerTook and not otherTook
+
+    [confirmed, liveDivergence]
+
+// Chart-timeframe SMT is intentionally omitted. HTF SMT uses 1H and 4H only.
+smtDuration1 = symbol(smtSymbolA, '60', time - time[1])
+smtNow1 = symbol(smtSymbolA, '60', time, live = true)
+smtDuration2 = symbol(smtSymbolA, '240', time - time[1])
+smtNow2 = symbol(smtSymbolA, '240', time, live = true)
+
+// Symbol A is the chart/primary market (BTC by default). Symbol B is only
+// the comparison market (ETH by default). A's swing must be the one that
+// breaks its prior pivot; a B-only break must not create an A-side signal.
+smtPAH1 = symbol(smtSymbolA, '60', pivotHigh(smtPivotLength, smtPivotLength))
+smtPAL1 = symbol(smtSymbolA, '60', pivotLow(smtPivotLength, smtPivotLength))
+smtTimeA1 = symbol(smtSymbolA, '60', time[smtPivotLength])
+smtBHigh1 = symbol(smtSymbolB, '60', high[smtPivotLength])
+smtBLow1 = symbol(smtSymbolB, '60', low[smtPivotLength])
+smtLiveAH1 = symbol(smtSymbolA, '60', high, live = true)
+smtLiveAL1 = symbol(smtSymbolA, '60', low, live = true)
+smtLiveBH1 = symbol(smtSymbolB, '60', high, live = true)
+smtLiveBL1 = symbol(smtSymbolB, '60', low, live = true)
+[smtBear1A, smtBearLive1A] = smtSide(true, smtPAH1, smtTimeA1, smtBHigh1, smtLiveAH1, smtLiveBH1, smtDuration1, smtNow1, smtMaxAge, useSMTValidation and smtUse1H)
+[smtBull1A, smtBullLive1A] = smtSide(false, smtPAL1, smtTimeA1, smtBLow1, smtLiveAL1, smtLiveBL1, smtDuration1, smtNow1, smtMaxAge, useSMTValidation and smtUse1H)
+
+smtPAH2 = symbol(smtSymbolA, '240', pivotHigh(smtPivotLength, smtPivotLength))
+smtPAL2 = symbol(smtSymbolA, '240', pivotLow(smtPivotLength, smtPivotLength))
+smtTimeA2 = symbol(smtSymbolA, '240', time[smtPivotLength])
+smtBHigh2 = symbol(smtSymbolB, '240', high[smtPivotLength])
+smtBLow2 = symbol(smtSymbolB, '240', low[smtPivotLength])
+smtLiveAH2 = symbol(smtSymbolA, '240', high, live = true)
+smtLiveAL2 = symbol(smtSymbolA, '240', low, live = true)
+smtLiveBH2 = symbol(smtSymbolB, '240', high, live = true)
+smtLiveBL2 = symbol(smtSymbolB, '240', low, live = true)
+[smtBear2A, smtBearLive2A] = smtSide(true, smtPAH2, smtTimeA2, smtBHigh2, smtLiveAH2, smtLiveBH2, smtDuration2, smtNow2, smtMaxAge, useSMTValidation and smtUse4H)
+[smtBull2A, smtBullLive2A] = smtSide(false, smtPAL2, smtTimeA2, smtBLow2, smtLiveAL2, smtLiveBL2, smtDuration2, smtNow2, smtMaxAge, useSMTValidation and smtUse4H)
+
+// 1D SMT is intentionally omitted to respect Pravex's combined data-context limit.
+
+
+smtBearConfirmed = smtBear1A or smtBear2A
+smtBullConfirmed = smtBull1A or smtBull2A
+smtBearLive = smtBearLive1A or smtBearLive2A
+smtBullLive = smtBullLive1A or smtBullLive2A
+
+smtFeed1HText = not smtUse1H ? '1H OFF' : not na(smtLiveAH1) and not na(smtLiveBH1) ? '1H OK' : '1H DATA MISSING'
+smtFeed4HText = not smtUse4H ? '4H OFF' : not na(smtLiveAH2) and not na(smtLiveBH2) ? '4H OK' : '4H DATA MISSING'
+smtFeedText = not useSMTValidation ? 'SMT DISABLED' : 'SMT ' + smtFeed1HText + ' / ' + smtFeed4HText
+
+keep smtLastDirection = 0
+keep smtLastSignalTime = na
+if smtBearConfirmed and not smtBullConfirmed
+    smtLastDirection = -1
+    smtLastSignalTime = time
+else if smtBullConfirmed and not smtBearConfirmed
+    smtLastDirection = 1
+    smtLastSignalTime = time
+else if smtBearConfirmed and smtBullConfirmed
+    smtLastDirection = 0
+    smtLastSignalTime = time
+
+smtConfirmedRecent = useSMTValidation and not na(smtLastSignalTime) and time - smtLastSignalTime <= crtContextValidMs
+smtBearConfirmedRecent = smtConfirmedRecent and smtLastDirection == -1
+smtBullConfirmedRecent = smtConfirmedRecent and smtLastDirection == 1
+smtBearRecent = smtBearLive or smtBearConfirmedRecent
+smtBullRecent = smtBullLive or smtBullConfirmedRecent
+smtBearSupportActive = smtBearRecent and not smtBullRecent
+smtBullSupportActive = smtBullRecent and not smtBearRecent
+smtContextText = smtBearRecent and smtBullRecent ? 'MIXED DIVERGENCE' : smtBearLive ? 'LIVE BEARISH' : smtBullLive ? 'LIVE BULLISH' : smtBearRecent ? 'BEARISH DIVERGENCE' : smtBullRecent ? 'BULLISH DIVERGENCE' : 'NO RECENT SMT'
+
+//====================================================================
+// 12. HIDDEN CVD DIVERGENCE VALIDATION — SAME ESTIMATED DELTA FORMULA
+//====================================================================
+
+// Chart-timeframe CVD uses the chart's own BTC candles directly.
+// Symbol A is expected to match the chart market; no separate chart-symbol request is made.
+cvdChartSeries = cum(volume * (2 * (close - low) / max(high - low, 0.00000001) - 1))
+cvdChartATR = atr(cvdAtrLength)
+
+cvdSide(isHigh, pv, pt, pc, pa, livePrice, liveCvd, liveAtr, dur, nowTime, maxBars, on) =>
+
+    keep previousPricePivot = na
+    keep previousCvdPivot = na
+    keep previousPivotTime = na
+    keep lastProcessedPivotTime = na
+
+    confirmed = false
+
+    // Keep price, CVD and ATR samples paired at the pivot. If any sample is
+    // unavailable, skip this pivot instead of replacing a valid reference.
+    if on and not na(pv) and pv > 0 and not na(pt) and not na(pc) and not na(pa) and pt != lastProcessedPivotTime
+
+        lastProcessedPivotTime = pt
+
+        ageOk = not na(previousPivotTime) and pt > previousPivotTime and
+            not na(dur) and dur > 0 and pt - previousPivotTime <= maxBars * dur
+
+        if ageOk and not na(previousPricePivot) and not na(previousCvdPivot)
+
+            confirmed = isHigh ?
+                (pv > previousPricePivot + cvdMinSwingAtr * pa and pc < previousCvdPivot) :
+                (pv < previousPricePivot - cvdMinSwingAtr * pa and pc > previousCvdPivot)
+
+        previousPricePivot = pv
+        previousCvdPivot = pc
+        previousPivotTime = pt
+
+    liveDivergence = false
+
+    if on and not na(previousPricePivot) and not na(previousCvdPivot) and
+        not na(previousPivotTime) and not na(livePrice) and not na(liveCvd) and
+        not na(liveAtr) and not na(nowTime) and not na(dur) and dur > 0 and
+        nowTime >= previousPivotTime and nowTime - previousPivotTime <= maxBars * dur
+
+        liveDivergence = isHigh ?
+            (livePrice > previousPricePivot + cvdMinSwingAtr * liveAtr and liveCvd < previousCvdPivot) :
+            (livePrice < previousPricePivot - cvdMinSwingAtr * liveAtr and liveCvd > previousCvdPivot)
+
+    [confirmed, liveDivergence]
+
+// Chart timeframe CVD (local chart series; no extra symbol request)
+cvdChartPH = pivotHigh(cvdPivotLength, cvdPivotLength)
+cvdChartPL = pivotLow(cvdPivotLength, cvdPivotLength)
+cvdChartPHTime = time[cvdPivotLength]
+cvdChartPLTime = time[cvdPivotLength]
+cvdChartDur = time - time[1]
+cvdChartLiveHigh = high
+cvdChartLiveLow = low
+cvdChartLiveCvd = cvdChartSeries
+cvdChartLiveAtr = cvdChartATR
+[cvdBearChart, cvdBearLiveChart] = cvdSide(true, cvdChartPH, cvdChartPHTime, cvdChartSeries[cvdPivotLength], cvdChartATR[cvdPivotLength], cvdChartLiveHigh, cvdChartLiveCvd, cvdChartLiveAtr, cvdChartDur, time, cvdMaxAge, useCVDValidation and cvdUseChart)
+[cvdBullChart, cvdBullLiveChart] = cvdSide(false, cvdChartPL, cvdChartPLTime, cvdChartSeries[cvdPivotLength], cvdChartATR[cvdPivotLength], cvdChartLiveLow, cvdChartLiveCvd, cvdChartLiveAtr, cvdChartDur, time, cvdMaxAge, useCVDValidation and cvdUseChart)
+
+// 1H CVD
+cvdPH1 = symbol(smtSymbolA, '60', pivotHigh(cvdPivotLength, cvdPivotLength))
+cvdPL1 = symbol(smtSymbolA, '60', pivotLow(cvdPivotLength, cvdPivotLength))
+cvdTime1 = symbol(smtSymbolA, '60', time[cvdPivotLength])
+cvdSeries1 = symbol(smtSymbolA, '60', cum(volume * (2 * (close - low) / max(high - low, 0.00000001) - 1))[cvdPivotLength])
+cvdAtr1 = symbol(smtSymbolA, '60', atr(cvdAtrLength)[cvdPivotLength])
+cvdLiveHigh1 = symbol(smtSymbolA, '60', high, live = true)
+cvdLiveLow1 = symbol(smtSymbolA, '60', low, live = true)
+cvdLiveSeries1 = symbol(smtSymbolA, '60', cum(volume * (2 * (close - low) / max(high - low, 0.00000001) - 1)), live = true)
+cvdLiveAtr1 = symbol(smtSymbolA, '60', atr(cvdAtrLength), live = true)
+cvdDur1 = symbol(smtSymbolA, '60', time - time[1])
+cvdNow1 = symbol(smtSymbolA, '60', time, live = true)
+[cvdBear1, cvdBearLive1] = cvdSide(true, cvdPH1, cvdTime1, cvdSeries1, cvdAtr1, cvdLiveHigh1, cvdLiveSeries1, cvdLiveAtr1, cvdDur1, cvdNow1, cvdMaxAge, useCVDValidation and cvdUse1H)
+[cvdBull1, cvdBullLive1] = cvdSide(false, cvdPL1, cvdTime1, cvdSeries1, cvdAtr1, cvdLiveLow1, cvdLiveSeries1, cvdLiveAtr1, cvdDur1, cvdNow1, cvdMaxAge, useCVDValidation and cvdUse1H)
+
+// 4H CVD
+cvdPH2 = symbol(smtSymbolA, '240', pivotHigh(cvdPivotLength, cvdPivotLength))
+cvdPL2 = symbol(smtSymbolA, '240', pivotLow(cvdPivotLength, cvdPivotLength))
+cvdTime2 = symbol(smtSymbolA, '240', time[cvdPivotLength])
+cvdSeries2 = symbol(smtSymbolA, '240', cum(volume * (2 * (close - low) / max(high - low, 0.00000001) - 1))[cvdPivotLength])
+cvdAtr2 = symbol(smtSymbolA, '240', atr(cvdAtrLength)[cvdPivotLength])
+cvdLiveHigh2 = symbol(smtSymbolA, '240', high, live = true)
+cvdLiveLow2 = symbol(smtSymbolA, '240', low, live = true)
+cvdLiveSeries2 = symbol(smtSymbolA, '240', cum(volume * (2 * (close - low) / max(high - low, 0.00000001) - 1)), live = true)
+cvdLiveAtr2 = symbol(smtSymbolA, '240', atr(cvdAtrLength), live = true)
+cvdDur2 = symbol(smtSymbolA, '240', time - time[1])
+cvdNow2 = symbol(smtSymbolA, '240', time, live = true)
+[cvdBear2, cvdBearLive2] = cvdSide(true, cvdPH2, cvdTime2, cvdSeries2, cvdAtr2, cvdLiveHigh2, cvdLiveSeries2, cvdLiveAtr2, cvdDur2, cvdNow2, cvdMaxAge, useCVDValidation and cvdUse4H)
+[cvdBull2, cvdBullLive2] = cvdSide(false, cvdPL2, cvdTime2, cvdSeries2, cvdAtr2, cvdLiveLow2, cvdLiveSeries2, cvdLiveAtr2, cvdDur2, cvdNow2, cvdMaxAge, useCVDValidation and cvdUse4H)
+
+// 1D CVD is intentionally omitted to respect Pravex's combined data-context limit.
+
+
+cvdBearConfirmed = cvdBearChart or cvdBear1 or cvdBear2
+cvdBullConfirmed = cvdBullChart or cvdBull1 or cvdBull2
+cvdBearLive = cvdBearLiveChart or cvdBearLive1 or cvdBearLive2
+cvdBullLive = cvdBullLiveChart or cvdBullLive1 or cvdBullLive2
+
+cvdChartFeedText = not cvdUseChart ? 'CHART OFF' : not na(cvdChartSeries) and not na(cvdChartATR) ? 'CHART OK' : 'CHART DATA MISSING'
+cvdFeed1HText = not cvdUse1H ? '1H OFF' : not na(cvdLiveSeries1) and not na(cvdLiveAtr1) ? '1H OK' : '1H DATA MISSING'
+cvdFeed4HText = not cvdUse4H ? '4H OFF' : not na(cvdLiveSeries2) and not na(cvdLiveAtr2) ? '4H OK' : '4H DATA MISSING'
+cvdFeedText = not useCVDValidation ? 'CVD DISABLED' : 'CVD ' + cvdChartFeedText + ' / ' + cvdFeed1HText + ' / ' + cvdFeed4HText
+validationFeedText = smtFeedText + ' | ' + cvdFeedText
+
+keep cvdLastDirection = 0
+keep cvdLastSignalTime = na
+if cvdBearConfirmed and not cvdBullConfirmed
+    cvdLastDirection = -1
+    cvdLastSignalTime = time
+else if cvdBullConfirmed and not cvdBearConfirmed
+    cvdLastDirection = 1
+    cvdLastSignalTime = time
+else if cvdBearConfirmed and cvdBullConfirmed
+    cvdLastDirection = 0
+    cvdLastSignalTime = time
+
+cvdConfirmedRecent = useCVDValidation and not na(cvdLastSignalTime) and time - cvdLastSignalTime <= crtContextValidMs
+cvdBearConfirmedRecent = cvdConfirmedRecent and cvdLastDirection == -1
+cvdBullConfirmedRecent = cvdConfirmedRecent and cvdLastDirection == 1
+cvdBearRecent = cvdBearLive or cvdBearConfirmedRecent
+cvdBullRecent = cvdBullLive or cvdBullConfirmedRecent
+cvdBearSupportActive = cvdBearRecent and not cvdBullRecent
+cvdBullSupportActive = cvdBullRecent and not cvdBearRecent
+cvdContextText = cvdBearRecent and cvdBullRecent ? 'MIXED DIVERGENCE' : cvdBearLive ? 'LIVE BEARISH' : cvdBullLive ? 'LIVE BULLISH' : cvdBearRecent ? 'BEARISH DIVERGENCE' : cvdBullRecent ? 'BULLISH DIVERGENCE' : 'NO RECENT CVD'
+
+//====================================================================
+// 13. VALIDATED MARKET BIAS
+//====================================================================
+
+marketBias = biasDirection
+
+if biasDirection == 0 and allow1HFallback and liquidityDirection != 0
+    marketBias = liquidityDirection
+
+if biasConfirmation == 'Require 4H + 1H Alignment'
+    marketBias = biasDirection != 0 and biasDirection == liquidityDirection ? biasDirection : 0
+
+bias4HText = biasDirection == 1 ? 'BULLISH' : biasDirection == -1 ? 'BEARISH' : 'NEUTRAL'
+liquidity1HText = liquidityDirection == 1 ? 'BULLISH' : liquidityDirection == -1 ? 'BEARISH' : 'NEUTRAL'
+
+marketBiasText = marketBias == 1 ? 'BULLISH' : marketBias == -1 ? 'BEARISH' : 'NEUTRAL'
+
+biasAlignmentText =
+    biasDirection == 0 ? '4H NOT CONFIRMED' :
+    liquidityDirection == biasDirection ? '4H + 1H ALIGNED' :
+    liquidityDirection == 0 ? '1H NOT CONFIRMED' :
+    '1H COUNTERTREND'
+
+biasReasonText =
+    biasDirection == 1 ? '4H CLOSE ABOVE LAST SWING HIGH' :
+    biasDirection == -1 ? '4H CLOSE BELOW LAST SWING LOW' :
+    'WAITING FOR 4H STRUCTURE BREAK'
+
+// CRT, SMT and CVD remain separate dashboard context fields. They do not
+// contribute votes to the directional bias or change the DOL candidate list.
+biasValidationText =
+    marketBias == 0 ? 'NO DIRECTIONAL EDGE' :
+    liquidityDirection == marketBias ? '4H / 1H ALIGNED' :
+    liquidityDirection == -marketBias ? '1H COUNTERTREND' :
+    '4H STRUCTURE ONLY'
+
+biasInvalidationPrice = marketBias == 1 ? biasSwingLow : marketBias == -1 ? biasSwingHigh : na
+biasInvalidationText = not na(biasInvalidationPrice) ? price(biasInvalidationPrice) : 'WAIT FOR ACTIVE 4H SWING'
+
+//====================================================================
+// 14. BUILD UNT AKEN BUY-SIDE / SELL-SIDE DOL CANDIDATES
+//====================================================================
+
+dolMergeDistance = dolRankingATR * dolMergeATR
+
+highFirstPrice = na
+highFirstName = '—'
+highFirstScore = na
+highSecondPrice = na
+highSecondName = '—'
+highSecondScore = na
+
+lowFirstPrice = na
+lowFirstName = '—'
+lowFirstScore = na
+lowSecondPrice = na
+lowSecondName = '—'
+lowSecondScore = na
+
+// Buy-side liquidity candidates above current price.
+if useAsiaSession and asiaRangeReady and not asiaRangeHighTaken and not na(asiaRangeHigh) and asiaRangeHigh > close
+    [highFirstPrice, highFirstName, highFirstScore,
+     highSecondPrice, highSecondName, highSecondScore] = dolRankCandidate(
+        asiaRangeHigh, 'ASIA HIGH', prioritySession, close, dolMergeDistance,
+        highFirstPrice, highFirstName, highFirstScore,
+        highSecondPrice, highSecondName, highSecondScore)
+
+if useLondonSession and londonRangeReady and not londonRangeHighTaken and not na(londonRangeHigh) and londonRangeHigh > close
+    [highFirstPrice, highFirstName, highFirstScore,
+     highSecondPrice, highSecondName, highSecondScore] = dolRankCandidate(
+        londonRangeHigh, 'LONDON HIGH', prioritySession, close, dolMergeDistance,
+        highFirstPrice, highFirstName, highFirstScore,
+        highSecondPrice, highSecondName, highSecondScore)
+
+if useNYPreMarket and nyPreMarketReady and not nyPreMarketHighTaken and not na(nyPreMarketHigh) and nyPreMarketHigh > close
+    [highFirstPrice, highFirstName, highFirstScore,
+     highSecondPrice, highSecondName, highSecondScore] = dolRankCandidate(
+        nyPreMarketHigh, 'NY PRE HIGH', prioritySession, close, dolMergeDistance,
+        highFirstPrice, highFirstName, highFirstScore,
+        highSecondPrice, highSecondName, highSecondScore)
+
+biasHighLiquidityName = biasDirection == 1 ? '4H WEAK HIGH' : biasDirection == -1 ? '4H STRONG HIGH' : '4H SWING HIGH'
+
+if useFourHourSwings and not na(biasSwingHigh) and not biasHighSwept and not biasHighBroken and biasSwingHigh > close
+    [highFirstPrice, highFirstName, highFirstScore,
+     highSecondPrice, highSecondName, highSecondScore] = dolRankCandidate(
+        biasSwingHigh, biasHighLiquidityName, priorityFourHour, close, dolMergeDistance,
+        highFirstPrice, highFirstName, highFirstScore,
+        highSecondPrice, highSecondName, highSecondScore)
+
+if usePreviousDay and pdhUntaken and previousDayHigh > close
+    [highFirstPrice, highFirstName, highFirstScore,
+     highSecondPrice, highSecondName, highSecondScore] = dolRankCandidate(
+        previousDayHigh, 'PDH', priorityDaily, close, dolMergeDistance,
+        highFirstPrice, highFirstName, highFirstScore,
+        highSecondPrice, highSecondName, highSecondScore)
+
+if usePreviousWeek and pwhUntaken and previousWeekHigh > close
+    [highFirstPrice, highFirstName, highFirstScore,
+     highSecondPrice, highSecondName, highSecondScore] = dolRankCandidate(
+        previousWeekHigh, 'PWH', priorityWeekly, close, dolMergeDistance,
+        highFirstPrice, highFirstName, highFirstScore,
+        highSecondPrice, highSecondName, highSecondScore)
+
+liquidityHighActive =
+    not na(liquiditySwingHigh) and
+    not liquidityHighSwept and
+    not liquidityHighBroken and
+    liquiditySwingHigh > close
+
+if useOneHourSwings and liquidityHighActive
+    liquidityHighName = liquidityDirection == 1 ? '1H WEAK HIGH' :
+        liquidityDirection == -1 ? '1H STRONG HIGH' : '1H SWING HIGH'
+    [highFirstPrice, highFirstName, highFirstScore,
+     highSecondPrice, highSecondName, highSecondScore] = dolRankCandidate(
+        liquiditySwingHigh, liquidityHighName, priorityOneHour, close, dolMergeDistance,
+        highFirstPrice, highFirstName, highFirstScore,
+        highSecondPrice, highSecondName, highSecondScore)
+
+if useEqualHighLow and not na(equalHighLevel) and not equalHighTaken and equalHighLevel > close
+    [highFirstPrice, highFirstName, highFirstScore,
+     highSecondPrice, highSecondName, highSecondScore] = dolRankCandidate(
+        equalHighLevel, 'EQUAL HIGHS', priorityEqual, close, dolMergeDistance,
+        highFirstPrice, highFirstName, highFirstScore,
+        highSecondPrice, highSecondName, highSecondScore)
+
+// Sell-side liquidity candidates below current price.
+if useAsiaSession and asiaRangeReady and not asiaRangeLowTaken and not na(asiaRangeLow) and asiaRangeLow < close
+    [lowFirstPrice, lowFirstName, lowFirstScore,
+     lowSecondPrice, lowSecondName, lowSecondScore] = dolRankCandidate(
+        asiaRangeLow, 'ASIA LOW', prioritySession, close, dolMergeDistance,
+        lowFirstPrice, lowFirstName, lowFirstScore,
+        lowSecondPrice, lowSecondName, lowSecondScore)
+
+if useLondonSession and londonRangeReady and not londonRangeLowTaken and not na(londonRangeLow) and londonRangeLow < close
+    [lowFirstPrice, lowFirstName, lowFirstScore,
+     lowSecondPrice, lowSecondName, lowSecondScore] = dolRankCandidate(
+        londonRangeLow, 'LONDON LOW', prioritySession, close, dolMergeDistance,
+        lowFirstPrice, lowFirstName, lowFirstScore,
+        lowSecondPrice, lowSecondName, lowSecondScore)
+
+if useNYPreMarket and nyPreMarketReady and not nyPreMarketLowTaken and not na(nyPreMarketLow) and nyPreMarketLow < close
+    [lowFirstPrice, lowFirstName, lowFirstScore,
+     lowSecondPrice, lowSecondName, lowSecondScore] = dolRankCandidate(
+        nyPreMarketLow, 'NY PRE LOW', prioritySession, close, dolMergeDistance,
+        lowFirstPrice, lowFirstName, lowFirstScore,
+        lowSecondPrice, lowSecondName, lowSecondScore)
+
+biasLowLiquidityName = biasDirection == 1 ? '4H STRONG LOW' : biasDirection == -1 ? '4H WEAK LOW' : '4H SWING LOW'
+
+if useFourHourSwings and not na(biasSwingLow) and not biasLowSwept and not biasLowBroken and biasSwingLow < close
+    [lowFirstPrice, lowFirstName, lowFirstScore,
+     lowSecondPrice, lowSecondName, lowSecondScore] = dolRankCandidate(
+        biasSwingLow, biasLowLiquidityName, priorityFourHour, close, dolMergeDistance,
+        lowFirstPrice, lowFirstName, lowFirstScore,
+        lowSecondPrice, lowSecondName, lowSecondScore)
+
+if usePreviousDay and pdlUntaken and previousDayLow < close
+    [lowFirstPrice, lowFirstName, lowFirstScore,
+     lowSecondPrice, lowSecondName, lowSecondScore] = dolRankCandidate(
+        previousDayLow, 'PDL', priorityDaily, close, dolMergeDistance,
+        lowFirstPrice, lowFirstName, lowFirstScore,
+        lowSecondPrice, lowSecondName, lowSecondScore)
+
+if usePreviousWeek and pwlUntaken and previousWeekLow < close
+    [lowFirstPrice, lowFirstName, lowFirstScore,
+     lowSecondPrice, lowSecondName, lowSecondScore] = dolRankCandidate(
+        previousWeekLow, 'PWL', priorityWeekly, close, dolMergeDistance,
+        lowFirstPrice, lowFirstName, lowFirstScore,
+        lowSecondPrice, lowSecondName, lowSecondScore)
+
+liquidityLowActive =
+    not na(liquiditySwingLow) and
+    not liquidityLowSwept and
+    not liquidityLowBroken and
+    liquiditySwingLow < close
+
+if useOneHourSwings and liquidityLowActive
+    liquidityLowName = liquidityDirection == -1 ? '1H WEAK LOW' :
+        liquidityDirection == 1 ? '1H STRONG LOW' : '1H SWING LOW'
+    [lowFirstPrice, lowFirstName, lowFirstScore,
+     lowSecondPrice, lowSecondName, lowSecondScore] = dolRankCandidate(
+        liquiditySwingLow, liquidityLowName, priorityOneHour, close, dolMergeDistance,
+        lowFirstPrice, lowFirstName, lowFirstScore,
+        lowSecondPrice, lowSecondName, lowSecondScore)
+
+if useEqualHighLow and not na(equalLowLevel) and not equalLowTaken and equalLowLevel < close
+    [lowFirstPrice, lowFirstName, lowFirstScore,
+     lowSecondPrice, lowSecondName, lowSecondScore] = dolRankCandidate(
+        equalLowLevel, 'EQUAL LOWS', priorityEqual, close, dolMergeDistance,
+        lowFirstPrice, lowFirstName, lowFirstScore,
+        lowSecondPrice, lowSecondName, lowSecondScore)
+
+// Directional target selection. A Neutral market does not invent a bias:
+// it reports the nearest pool on each side separately.
+primaryDOLPrice = na
+primaryDOLName = 'NO CONFIRMED DOL'
+secondaryDOLPrice = na
+secondaryDOLName = '—'
+
+if marketBias == 1
+    primaryDOLPrice = highFirstPrice
+    primaryDOLName = highFirstName
+    secondaryDOLPrice = highSecondPrice
+    secondaryDOLName = highSecondName
+else if marketBias == -1
+    primaryDOLPrice = lowFirstPrice
+    primaryDOLName = lowFirstName
+    secondaryDOLPrice = lowSecondPrice
+    secondaryDOLName = lowSecondName
+
+opposingDOLPrice = marketBias == 1 ? lowFirstPrice : marketBias == -1 ? highFirstPrice : na
+opposingDOLName = marketBias == 1 ? lowFirstName : marketBias == -1 ? highFirstName : '—'
+// SMT and CVD are supporting confluences only. They do not create DOL
+// candidates, change marketBias, or reorder the structural liquidity pools.
+// Confirmed divergence receives the small configured bonus; live divergence
+// receives the smaller provisional bonus. Mixed/opposing signals add nothing.
+smtValidationPoints = marketBias == 1 ?
+    (smtBullSupportActive ? (smtBullConfirmedRecent ? dolValidationConfirmedBonus : dolValidationLiveBonus) : 0) :
+    marketBias == -1 ?
+    (smtBearSupportActive ? (smtBearConfirmedRecent ? dolValidationConfirmedBonus : dolValidationLiveBonus) : 0) : 0
+
+cvdValidationPoints = marketBias == 1 ?
+    (cvdBullSupportActive ? (cvdBullConfirmedRecent ? dolValidationConfirmedBonus : dolValidationLiveBonus) : 0) :
+    marketBias == -1 ?
+    (cvdBearSupportActive ? (cvdBearConfirmedRecent ? dolValidationConfirmedBonus : dolValidationLiveBonus) : 0) : 0
+
+validationConfluenceScore = smtValidationPoints + cvdValidationPoints
+primaryDOLBaseScore = marketBias == 1 ? highFirstScore : marketBias == -1 ? lowFirstScore : na
+primaryDOLScore = not na(primaryDOLBaseScore) ? primaryDOLBaseScore + validationConfluenceScore : na
+secondaryDOLScore = marketBias == 1 ? highSecondScore : marketBias == -1 ? lowSecondScore : na
+
+smtOpposesBias = marketBias == 1 ? smtBearRecent : marketBias == -1 ? smtBullRecent : false
+cvdOpposesBias = marketBias == 1 ? cvdBearRecent : marketBias == -1 ? cvdBullRecent : false
+validationConfluenceText =
+    marketBias == 0 ? 'WAITING FOR STRUCTURAL BIAS' :
+    smtValidationPoints > 0 and cvdValidationPoints > 0 ? 'SMT + CVD SUPPORT  (+' + text(validationConfluenceScore) + ')' :
+    smtValidationPoints > 0 ? 'SMT SUPPORT  (+' + text(smtValidationPoints) + ')' :
+    cvdValidationPoints > 0 ? 'CVD SUPPORT  (+' + text(cvdValidationPoints) + ')' :
+    smtOpposesBias or cvdOpposesBias ? 'COUNTER-SIGNAL / NO BONUS' :
+    'NO EXTRA DIVERGENCE SUPPORT'
+
+//====================================================================
+// 14B. HIDE SMC STRONG / WEAK LEVELS ALREADY REPRESENTED BY DOL
+//====================================================================
+
+// The SMC Strong / Weak drawings are created earlier in Section 39.
+// At this point the DOL engine has selected its displayed target pools.
+// Remove only same-side Strong / Weak drawings that match a DOL pool
+// within the existing DOL merge tolerance. The SMC swing calculations,
+// classification, state, and all non-duplicate drawings remain unchanged.
+
+// Determine which ranked DOL pools are represented by a visible DOL line
+// or by the DOL dashboard text.
+dolHighFirstDisplayed =
+    (marketBias == 1 and showPrimaryDOL) or
+    (marketBias == -1 and showOpposingDOL) or
+    (marketBias == 0 and showNeutralPools) or
+    dolShowDashboard
+
+dolHighSecondDisplayed =
+    marketBias == 1 and (showSecondaryDOL or dolShowDashboard)
+
+dolLowFirstDisplayed =
+    (marketBias == -1 and showPrimaryDOL) or
+    (marketBias == 1 and showOpposingDOL) or
+    (marketBias == 0 and showNeutralPools) or
+    dolShowDashboard
+
+dolLowSecondDisplayed =
+    marketBias == -1 and (showSecondaryDOL or dolShowDashboard)
+
+smcStrongHighMatchesDOL =
+    not na(smcSWHigh) and
+    (
+        (dolHighFirstDisplayed and not na(highFirstPrice) and abs(smcSWHigh - highFirstPrice) <= dolMergeDistance) or
+        (dolHighSecondDisplayed and not na(highSecondPrice) and abs(smcSWHigh - highSecondPrice) <= dolMergeDistance)
+    )
+
+smcStrongLowMatchesDOL =
+    not na(smcSWLow) and
+    (
+        (dolLowFirstDisplayed and not na(lowFirstPrice) and abs(smcSWLow - lowFirstPrice) <= dolMergeDistance) or
+        (dolLowSecondDisplayed and not na(lowSecondPrice) and abs(smcSWLow - lowSecondPrice) <= dolMergeDistance)
+    )
+
+if isLast and smcStrongHighMatchesDOL
+
+    if not na(smcStrongHighLineHandle)
+        remove(smcStrongHighLineHandle)
+        smcStrongHighLineHandle = na
+
+    if not na(smcStrongHighLabelHandle)
+        remove(smcStrongHighLabelHandle)
+        smcStrongHighLabelHandle = na
+
+if isLast and smcStrongLowMatchesDOL
+
+    if not na(smcStrongLowLineHandle)
+        remove(smcStrongLowLineHandle)
+        smcStrongLowLineHandle = na
+
+    if not na(smcStrongLowLabelHandle)
+        remove(smcStrongLowLabelHandle)
+        smcStrongLowLabelHandle = na
+
+//====================================================================
+// 15. DRAW ONLY DOL TARGETS — NO SMC ENGINE VISUALS
+//====================================================================
+
+if isLast
+
+    if not na(primaryDOLLine)
+        remove(primaryDOLLine)
+    if not na(secondaryDOLLine)
+        remove(secondaryDOLLine)
+    if not na(opposingDOLLine)
+        remove(opposingDOLLine)
+    if not na(neutralBuyLine)
+        remove(neutralBuyLine)
+    if not na(neutralSellLine)
+        remove(neutralSellLine)
+    if not na(primaryDOLTag)
+        remove(primaryDOLTag)
+    if not na(secondaryDOLTag)
+        remove(secondaryDOLTag)
+    if not na(opposingDOLTag)
+        remove(opposingDOLTag)
+    if not na(neutralBuyTag)
+        remove(neutralBuyTag)
+    if not na(neutralSellTag)
+        remove(neutralSellTag)
+
+    primaryDOLLine = na
+    secondaryDOLLine = na
+    opposingDOLLine = na
+    neutralBuyLine = na
+    neutralSellLine = na
+    primaryDOLTag = na
+    secondaryDOLTag = na
+    opposingDOLTag = na
+    neutralBuyTag = na
+    neutralSellTag = na
+
+    lineStart = max(0, index - 50)
+
+    if showPrimaryDOL and marketBias != 0 and not na(primaryDOLPrice)
+        primaryColor = marketBias == 1 ? bullDOLColor : bearDOLColor
+        primaryDOLLine = segment(
+            lineStart, primaryDOLPrice, index + 2, primaryDOLPrice,
+            primaryColor, dolLineWidth, 'solid', extend = 'right', last = 1)
+
+        if showDOLLabels
+            primaryDOLTag = label(
+                'PRIMARY DOL - ' + primaryDOLName,
+                primaryDOLPrice,
+                primaryColor,
+                'right',
+                x = index + 2,
+                shape = 'none',
+                size = dolLabelSize,
+                last = 1)
+
+    if showSecondaryDOL and marketBias != 0 and not na(secondaryDOLPrice)
+        secondaryColor = secondaryDOLColor
+        secondaryDOLLine = segment(
+            lineStart, secondaryDOLPrice, index + 2, secondaryDOLPrice,
+            secondaryColor, 1, 'dashed', extend = 'right', last = 1)
+
+        if showDOLLabels
+            secondaryDOLTag = label(
+                'SECONDARY - ' + secondaryDOLName,
+                secondaryDOLPrice,
+                secondaryColor,
+                'right',
+                x = index + 2 + dolLabelStaggerBars,
+                shape = 'none',
+                size = dolLabelSize,
+                last = 1)
+
+    if showOpposingDOL and marketBias != 0 and not na(opposingDOLPrice)
+        opposingDOLLine = segment(
+            lineStart, opposingDOLPrice, index + 2, opposingDOLPrice,
+            opposingDOLColor, 1, 'dotted', extend = 'right', last = 1)
+
+        if showDOLLabels
+            opposingDOLTag = label(
+                'OPPOSING - ' + opposingDOLName,
+                opposingDOLPrice,
+                opposingDOLColor,
+                'right',
+                x = index + 2 + dolLabelStaggerBars * 2,
+                shape = 'none',
+                size = dolLabelSize,
+                last = 1)
+
+    if showNeutralPools and marketBias == 0
+        if not na(highFirstPrice)
+            neutralBuyLine = segment(
+                lineStart, highFirstPrice, index + 2, highFirstPrice,
+                bullDOLColor, 1, 'dashed', extend = 'right', last = 1)
+
+            if showDOLLabels
+                neutralBuyTag = label(
+                    'TOP-RANKED BSL - ' + highFirstName,
+                    highFirstPrice,
+                    bullDOLColor,
+                    'right',
+                    x = index + 2,
+                    shape = 'none',
+                    size = dolLabelSize,
+                    last = 1)
+
+        if not na(lowFirstPrice)
+            neutralSellLine = segment(
+                lineStart, lowFirstPrice, index + 2, lowFirstPrice,
+                bearDOLColor, 1, 'dashed', extend = 'right', last = 1)
+
+            if showDOLLabels
+                neutralSellTag = label(
+                    'TOP-RANKED SSL - ' + lowFirstName,
+                    lowFirstPrice,
+                    bearDOLColor,
+                    'right',
+                    x = index + 2 + dolLabelStaggerBars,
+                    shape = 'none',
+                    size = dolLabelSize,
+                    last = 1)
+
+//====================================================================
+// 16. DOL / BIAS DASHBOARD
+//====================================================================
+
+if dolShowDashboard
+
+    biasColor = marketBias == 1 ? bullDOLColor : marketBias == -1 ? bearDOLColor : gray
+    deliveryColor = liquidityDirection == marketBias and marketBias != 0 ? bullDOLColor :
+        liquidityDirection == -marketBias and marketBias != 0 ? bearDOLColor : gray
+
+    primaryText = not na(primaryDOLPrice) ? primaryDOLName + ' @ ' + price(primaryDOLPrice) : 'No untaken target'
+    secondaryText = not na(secondaryDOLPrice) ? secondaryDOLName + ' @ ' + price(secondaryDOLPrice) : '—'
+    opposingText = not na(opposingDOLPrice) ? opposingDOLName + ' @ ' + price(opposingDOLPrice) : '—'
+    nearestBuyText = not na(highFirstPrice) ? highFirstName + ' @ ' + price(highFirstPrice) : 'None found'
+    nearestSellText = not na(lowFirstPrice) ? lowFirstName + ' @ ' + price(lowFirstPrice) : 'None found'
+    primaryScoreText = not na(primaryDOLScore) ? text(round(primaryDOLScore)) : '—'
+
+    dashboardRows = [
+        [
+            {text: 'DOL + BIAS', bold: true},
+            {text: 'SMC CONTEXT ENGINE', bold: true}
+        ],
+        [
+            {text: 'MARKET BIAS', bold: true},
+            {text: marketBiasText, color: biasColor, bold: true}
+        ],
+        [
+            '4H STRUCTURE',
+            bias4HText
+        ],
+        [
+            '1H DELIVERY',
+            {text: liquidity1HText, color: deliveryColor}
+        ],
+        [
+            'STRUCTURE ALIGNMENT',
+            biasAlignmentText
+        ],
+        [
+            'BIAS VALIDATION',
+            biasValidationText
+        ],
+        [
+            'DIVERGENCE CONFLUENCE',
+            validationConfluenceText
+        ],
+        [
+            'BIAS REASON',
+            biasReasonText
+        ],
+        [
+            'BIAS INVALIDATION',
+            biasInvalidationText
+        ],
+        [
+            'PRIMARY DOL',
+            primaryText
+        ],
+        [
+            'PRIMARY SCORE + SUPPORT',
+            primaryScoreText
+        ],
+        [
+            'SECONDARY DOL',
+            secondaryText
+        ],
+        [
+            'OPPOSING LIQUIDITY',
+            opposingText
+        ],
+        [
+            'TOP-RANKED BSL',
+            nearestBuyText
+        ],
+        [
+            'TOP-RANKED SSL',
+            nearestSellText
+        ],
+        [
+            'CRT CONTEXT',
+            crtContextText
+        ],
+        [
+            'SMT CONTEXT',
+            smtContextText
+        ],
+        [
+            'CVD CONTEXT',
+            cvdContextText
+        ],
+        [
+            'VALIDATION FEEDS',
+            validationFeedText
+        ]
+    ]
+
+    table(
+        dolDashboardPosition,
+        dashboardRows,
+        color = black,
+        textColor = white,
+        border = gray,
+        frame = gray,
+        size = 'xs'
+    )
+
+//====================================================================
+// 17. ALERTS — DOL / BIAS STATE CHANGES
+//====================================================================
+
+biasBullish = marketBias == 1
+biasBearish = marketBias == -1
+biasNeutral = marketBias == 0
+
+alert(biasBullish and marketBias[1] != 1, 'DOL + BIAS: BULLISH', name = 'DOL Bias Bullish')
+alert(biasBearish and marketBias[1] != -1, 'DOL + BIAS: BEARISH', name = 'DOL Bias Bearish')
+alert(biasNeutral and marketBias[1] != 0, 'DOL + BIAS: NEUTRAL', name = 'DOL Bias Neutral')
+alert(crtTargetHighSweep, 'DOL + BIAS: CRT target-hour high sweep', name = 'DOL CRT High Sweep')
+alert(crtTargetLowSweep, 'DOL + BIAS: CRT target-hour low sweep', name = 'DOL CRT Low Sweep')
+alert(smtBearConfirmed, 'DOL + BIAS: bearish SMT divergence', name = 'DOL Bearish SMT')
+alert(smtBullConfirmed, 'DOL + BIAS: bullish SMT divergence', name = 'DOL Bullish SMT')
+alert(cvdBearConfirmed, 'DOL + BIAS: bearish CVD divergence', name = 'DOL Bearish CVD')
+alert(cvdBullConfirmed, 'DOL + BIAS: bullish CVD divergence', name = 'DOL Bullish CVD')
+
+// END OF INTEGRATED DOL + BIAS MODULE
+
+
+//====================================================================
+// INTEGRATED ENGINE NOTES
+//====================================================================
+// 1. Original SMC signal, structure, OB, Breaker, FVG / IFVG, RB, CISD,
+//    EXH / ABS, Strong / Weak, and drawing behavior are retained.
+// 2. DOL reuses the SMC OB timeframe feed for major structure (240 / 4H
+//    default) and the SMC Breaker timeframe feed for delivery (60 / 1H
+//    default). Changing either SMC timeframe also changes the DOL context
+//    sourced from that feed. No duplicate hidden 4H / 1H SMC requests are added.
+// 3. PDH / PDL and PWH / PWL are accumulated from chart candles using New York
+//    day / week boundaries. For exact session-level accuracy, use an intraday
+//    chart; daily and higher chart candles may not align with NY midnight.
+// 4. Asia and London DOL ranges use the same New York-time windows as the
+//    separate Sessions indicator: Asia 20:00-00:00, London 03:00-11:30.
+//    NY pre-market remains a separate 04:00-09:30 New York liquidity source.
+//    All are aggregated from chart candles, so use intraday charts; large bars
+//    can straddle a session boundary and reduce session-range precision.
+// 5. CRT reuses the SMC Breaker-timeframe stream. SMT compares chart/primary
+//    Symbol A (BTC by default) against comparison Symbol B (ETH by default) on
+//    1H / 4H. CVD remains a close-location volume estimate, not true bid/ask
+//    footprint delta. SMT / CVD add only a small DOL support score, never bias votes.
+// 6. This merge preserves the current DOL source-priority / ATR-distance /
+//    confluence ranking and directional primary / opposing selection. The small
+//    SMT / CVD support bonus changes only the displayed primary score, not target order.
+//    It does NOT yet implement the newer nearest-first path engine, pool-state
+//    machine, structural band merging, reaction-level route status, or the
+//    final revised dashboard specification. Those remain a separate next stage.
+// 7. Matching SMC Strong / Weak High / Low drawings are suppressed when their
+//    price is within the DOL merge tolerance of a currently displayed DOL pool
+//    (including levels shown in the DOL dashboard). SMC classification and
+//    structural state are retained; only the duplicate line and label are removed.
+// 8. DOL target labels use adjustable horizontal staggering to reduce text overlap.
+// 9. Pravex compilation and live alert firing still require editor testing.
+//    Default DOL Symbol A should match the chart (BTCUSDT). The SMT request count
+//    is lower because only the chart/primary market pivots are tracked; the
+//    comparison market supplies paired prices only.
+
+// 10. SMT / CVD are light supporting confluences only; they never set or reverse structural bias.
+//     The dashboard also reports whether the configured SMT / CVD feeds returned data.
+// 11. Confirmed and live divergence states stay separate; missing paired pivot data
+//     no longer overwrites the last valid comparison reference.
+// 12. Active OB / RB / Breaker / FVG / IFVG areas are redrawn only to the
+//     current chart candle. Their right-edge labels remain beyond that candle;
+//     active zone areas no longer extend infinitely into future chart space.
+
