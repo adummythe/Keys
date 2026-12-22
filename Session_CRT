@@ -1,0 +1,2206 @@
+
+// Pravex script v1
+// Sessions + CRT v9: native chart-OHLC HTF side-candle aggregation; collision-aware near-level labels.
+// Combined Sessions + CRT indicator v9 - responsive TF switching, consistent source-time color classification, and label staggering.
+// Preserves original target-hour and big-candle CRT tests, adds independent
+// completed-session sweep detection, and draws session levels on this chart.
+// UTC current Open, previous UTC Open, and previous UTC Close are distinct levels.
+// Session windows remain intraday-only; UTC daily levels can also show on 1D.
+
+indicator('Sessions + CRT — Candle Range Theory v9', overlay = true)
+
+//====================================================
+// 1. INPUTS
+//====================================================
+
+// GENERAL
+showYesterdayInput = input.bool(true, 'Show yesterday',
+    tip = 'On: current and immediately previous New York calendar day only. Off: current day only.')
+
+keepInput = input.int(6, 'Boxes to keep per session',
+    min = 1, max = 50)
+
+fillTransInput = input.int(88, 'Box fill transparency',
+    min = 0, max = 100)
+
+showDevInput = input.bool(true, 'Session high / low lines')
+
+// DASHBOARD
+showDashboardInput = input.bool(true, 'Show session countdown dashboard',
+    group = 'Dashboard')
+
+// TIMEFRAME ACCURACY
+strictTimeframeGuardInput = input.bool(true, 'Automatically hide levels on misaligned chart timeframes',
+    group = 'Timeframe Accuracy',
+    tip = 'On: sessions require a chart interval that divides 30 minutes; the default 1H CRT source and NY calendar levels require an interval that divides 1 hour. UTC daily Open/Previous Close can also show on 1D. Off: show chart-bar approximations where possible.')
+
+// PREVIOUS DAY
+showPdInput = input.bool(true, 'Previous day high / low lines',
+    group = 'Previous Day')
+
+pdColorInput = input.color(#000000, 'Previous day levels',
+    group = 'Previous Day')
+
+pdRolloverInput = input.int(0, 'PDH/PDL rolls over at (NY hour)',
+    min = 0, max = 23, group = 'Previous Day',
+    tip = 'Used for PDH/PDL only. 0 = midnight New York; 18 = futures/forex rollover. UTC daily open/close is separate.')
+
+// TRUE DAY OPEN / CLOSE
+showDayOpenCloseInput = input.bool(true, 'UTC current open / previous open & close',
+    group = 'Daily Open / Close')
+
+dayOpenColorInput = input.color(#000000, 'Current UTC day open',
+    group = 'Daily Open / Close')
+
+prevDayOpenColorInput = input.color(#000000, 'Previous UTC day open',
+    group = 'Daily Open / Close')
+
+dayCloseColorInput = input.color(#000000, 'Previous UTC day close',
+    group = 'Daily Open / Close')
+
+// PREVIOUS WEEK
+showPwInput = input.bool(true, 'Previous week high / low lines',
+    group = 'Previous Week')
+
+pwColorInput = input.color(#000000, 'Previous week levels',
+    group = 'Previous Week')
+
+// PREVIOUS MONTH
+showPmInput = input.bool(true, 'Previous month high / low lines',
+    group = 'Previous Month')
+
+pmColorInput = input.color(#000000, 'Previous month levels',
+    group = 'Previous Month')
+
+// ASIA - shared New York-time window used by SMC + DOL
+showAsiaInput = input.bool(true, 'Asia', group = 'Asia', inline = 'a')
+asiaSessionInput = input.session('20:00-00:00', '',
+    group = 'Asia', inline = 'a')
+asiaColorInput = input.color(#000000, '',
+    group = 'Asia', inline = 'a')
+
+// LONDON - shared New York-time window used by SMC + DOL
+showLondonInput = input.bool(true, 'London',
+    group = 'London', inline = 'l')
+londonSessionInput = input.session('03:00-11:30', '',
+    group = 'London', inline = 'l')
+londonColorInput = input.color(#000000, '',
+    group = 'London', inline = 'l')
+
+// NEW YORK CASH
+showNyInput = input.bool(true, 'NY cash',
+    group = 'New York', inline = 'n')
+nySessionInput = input.session('09:30-16:00', '',
+    group = 'New York', inline = 'n')
+nyColorInput = input.color(#000000, '',
+    group = 'New York', inline = 'n')
+
+// OPENING RANGE
+showOrInput = input.bool(true, 'NY opening range',
+    group = 'Opening Range', inline = 'o')
+orSessionInput = input.session('09:30-10:30', '',
+    group = 'Opening Range', inline = 'o')
+orColorInput = input.color(#00D6B3, '',
+    group = 'Opening Range', inline = 'o')
+
+//====================================================
+// 2C. CRT SETTINGS (ORIGINAL SETTINGS PRESERVED)
+//====================================================
+
+crtEnableH1Input = input.bool(true, 'Enable CRT target-hour test',
+    group = 'CRT - Target Hour')
+
+crtTfInput = input.timeframe('60', 'CRT analysis timeframe',
+    group = 'CRT - Target Hour')
+
+crtGreenInput = input.color(#02fc7f, 'High sweep line color',
+    group = 'CRT - Target Hour')
+
+crtRedInput = input.color(#fd0901, 'Low sweep line color',
+    group = 'CRT - Target Hour')
+
+// Target candles begin at 06:00, 10:00 and 14:00 New York time.
+// The next candle on the selected CRT timeframe is checked for the sweep.
+
+//====================================================
+// 2. BIG-CANDLE CRT SETTINGS
+//====================================================
+
+crtBigOnlyInput = input.bool(true, 'Only check big candles?',
+    tooltip = 'On: only candles with a small combined wick ratio become CRT reference candles. Off: every completed candle can become a reference.',
+    group = 'CRT - Big Candle')
+
+crtMaxWickInput = input.float(0.25, 'Maximum candle wick ratio',
+    min = 0.01, max = 1, step = 0.01,
+    tooltip = 'Combined upper and lower wick divided by the complete candle range.',
+    group = 'CRT - Big Candle')
+
+//====================================================
+// 3. HTF CANDLE BOX SETTINGS
+//====================================================
+
+crtShowBoxesInput = input.bool(true, 'Show HTF candle boxes',
+    group = 'CRT - HTF Candles', inline = 'box')
+
+crtBoxTfInput = input.timeframe('60', 'Timeframe',
+    group = 'CRT - HTF Candles', inline = 'box')
+
+crtBoxMaxInput = input.int(3, 'Candles to keep',
+    min = 1, max = 30, group = 'CRT - HTF Candles')
+
+// Fixed spacing for the right-side HTF candle display.
+crtBoxOffset = 10
+crtBoxWidth = 2
+crtBoxGap = 1
+
+
+// SESSION-BASED CRT TESTS
+crtSessionSweepsInput = input.bool(true, 'Enable completed-session sweep detection',
+    group = 'CRT - Session Sweeps',
+    tip = 'Separate from original target-hour and big-candle CRT. Checks sweeps of the latest completed Asia, London, NY Cash and NY OR high / low.')
+crtSessionSweepLabelsInput = input.bool(true, 'Show session sweep labels',
+    group = 'CRT - Session Sweeps')
+
+
+//====================================================
+// 2. NEW YORK DATE FILTER
+//====================================================
+
+nyDateKey =
+    year('America/New_York') * 10000 +
+    month('America/New_York') * 100 +
+    day('America/New_York')
+
+nyDow = dayOfWeek('America/New_York', now)
+
+// Show only the current New York calendar day, plus the immediately
+// preceding New York calendar day when enabled. Calculate the prior date
+// from calendar components rather than subtracting 24 hours, because a NY
+// daylight-saving transition day can be 23 or 25 hours long.
+nyYearNow = year('America/New_York', now)
+nyMonthNow = month('America/New_York', now)
+nyDayNow = day('America/New_York', now)
+
+cutoffYear = nyYearNow
+cutoffMonth = nyMonthNow
+cutoffDay = nyDayNow
+
+if showYesterdayInput
+    if nyDayNow > 1
+        cutoffDay = nyDayNow - 1
+    else
+        cutoffMonth = nyMonthNow - 1
+        if nyMonthNow == 1
+            cutoffYear = nyYearNow - 1
+            cutoffMonth = 12
+
+        previousMonthIs31Days =
+            cutoffMonth == 1 or cutoffMonth == 3 or cutoffMonth == 5 or
+            cutoffMonth == 7 or cutoffMonth == 8 or cutoffMonth == 10 or
+            cutoffMonth == 12
+
+        previousMonthIs30Days =
+            cutoffMonth == 4 or cutoffMonth == 6 or
+            cutoffMonth == 9 or cutoffMonth == 11
+
+        previousYearIsLeap =
+            cutoffYear % 4 == 0 and
+            (cutoffYear % 100 != 0 or cutoffYear % 400 == 0)
+
+        cutoffDay = previousMonthIs31Days ? 31 :
+            previousMonthIs30Days ? 30 :
+            previousYearIsLeap ? 29 : 28
+
+cutoffDateKey = cutoffYear * 10000 + cutoffMonth * 100 + cutoffDay
+
+//====================================================
+// 2B. AUTOMATIC CHART-TIMEFRAME ACCURACY CHECK
+//====================================================
+
+// Pravex assigns each session using the OPEN time of each chart candle.
+// Every configured session boundary is on a 30-minute boundary, so exact
+// session boxes/ranges need a chart interval that divides 30 minutes.
+// NY rollover-based PDH/PDL and NY week/month levels need a chart interval
+// that divides 1 hour. UTC daily open/previous close can also be shown on a
+// 1D chart because those values align to UTC daily candles themselves.
+chartBarDurationMs = time - time[1]
+priorChartBarDurationMs = time[1] - time[2]
+chartBarDurationStable =
+    not na(chartBarDurationMs) and
+    not na(priorChartBarDurationMs) and
+    chartBarDurationMs > 0 and
+    chartBarDurationMs == priorChartBarDurationMs
+
+sessionTfAligned =
+    chartBarDurationStable and
+    chartBarDurationMs <= 1800000 and
+    1800000 % chartBarDurationMs == 0
+
+nyCalendarTfAligned =
+    chartBarDurationStable and
+    chartBarDurationMs <= 3600000 and
+    3600000 % chartBarDurationMs == 0
+
+// The default CRT source is 1H. It can be processed on chart intervals
+// that divide one hour, including a 1H chart. This is separate from the
+// stricter session guard because some session boundaries fall at :30.
+crtSourceTfAligned =
+    chartBarDurationStable and
+    chartBarDurationMs <= 3600000 and
+    3600000 % chartBarDurationMs == 0
+
+utcDailyTfAligned =
+    chartBarDurationStable and
+    chartBarDurationMs <= 86400000 and
+    86400000 % chartBarDurationMs == 0
+
+sessionTfAllowed = not strictTimeframeGuardInput or sessionTfAligned
+crtSourceTfAllowed = not strictTimeframeGuardInput or crtSourceTfAligned
+// Side-candle timeframe alignment is checked dynamically after its source
+// timeframe boundary series is created in the HTF aggregation module.
+calendarTfAllowed = not strictTimeframeGuardInput or nyCalendarTfAligned
+utcDailyTfAllowed = not strictTimeframeGuardInput or utcDailyTfAligned
+
+//====================================================
+// 3. SESSION DETECTION + OPEN / CLOSE TRACKING
+//====================================================
+
+asia = session(asiaSessionInput, 'America/New_York')
+london = session(londonSessionInput, 'America/New_York')
+ny = session(nySessionInput, 'America/New_York')
+openingRange = session(orSessionInput, 'America/New_York')
+
+// A confirmed close is detected by the transition from an in-session bar
+// to the first bar outside the session. This avoids depending on whether
+// the platform's `isLast` marker refers to the final inside bar or the
+// first outside bar. The previous candle's close is the final session close.
+asiaJustClosed = asia.isOpen[1] and not asia.isOpen
+londonJustClosed = london.isOpen[1] and not london.isOpen
+nyJustClosed = ny.isOpen[1] and not ny.isOpen
+orJustClosed = openingRange.isOpen[1] and not openingRange.isOpen
+
+// Remember each session's active starting date and first candle index.
+keep asiaStartKey = na
+keep londonStartKey = na
+keep nyStartKey = na
+keep orStartKey = na
+
+keep asiaStartIndex = na
+keep londonStartIndex = na
+keep nyStartIndex = na
+keep orStartIndex = na
+
+// Session Open is fixed on the first candle. Session Close is stored
+// separately and is only updated after the final in-session candle has
+// completed. The close metadata keeps the correct session date and origin
+// even while the next session is developing.
+keep asiaOpenPrice = na
+keep asiaClosePrice = na
+keep asiaCloseStartKey = na
+keep asiaCloseIndex = na
+
+keep londonOpenPrice = na
+keep londonClosePrice = na
+keep londonCloseStartKey = na
+keep londonCloseIndex = na
+
+keep nyOpenPrice = na
+keep nyClosePrice = na
+keep nyCloseStartKey = na
+keep nyCloseIndex = na
+
+keep orOpenPrice = na
+keep orClosePrice = na
+keep orCloseStartKey = na
+keep orCloseIndex = na
+
+if asia.starts
+    asiaStartKey = nyDateKey
+    asiaStartIndex = index
+    asiaOpenPrice = open
+
+// Capture only after the first candle outside the session appears.
+// `close[1]` is the final close of the last in-session candle.
+if asiaJustClosed
+    asiaClosePrice = close[1]
+    asiaCloseStartKey = asiaStartKey
+    asiaCloseIndex = index[1]
+
+if london.starts
+    londonStartKey = nyDateKey
+    londonStartIndex = index
+    londonOpenPrice = open
+
+if londonJustClosed
+    londonClosePrice = close[1]
+    londonCloseStartKey = londonStartKey
+    londonCloseIndex = index[1]
+
+if ny.starts
+    nyStartKey = nyDateKey
+    nyStartIndex = index
+    nyOpenPrice = open
+
+if nyJustClosed
+    nyClosePrice = close[1]
+    nyCloseStartKey = nyStartKey
+    nyCloseIndex = index[1]
+
+if openingRange.starts
+    orStartKey = nyDateKey
+    orStartIndex = index
+    orOpenPrice = open
+
+if orJustClosed
+    orClosePrice = close[1]
+    orCloseStartKey = orStartKey
+    orCloseIndex = index[1]
+
+// Track the exact chart candle that made each session extreme. These values
+// are frozen only after the session closes and are then used by the separate
+// session-liquidity sweep detector and the extended high/low lines.
+keep asiaLiveHigh = na
+keep asiaLiveLow = na
+keep asiaLiveHighIndex = na
+keep asiaLiveLowIndex = na
+keep asiaRangeHigh = na
+keep asiaRangeLow = na
+keep asiaRangeHighIndex = na
+keep asiaRangeLowIndex = na
+keep asiaRangeEndIndex = na
+keep asiaRangeStartKey = na
+keep asiaRangeHighActive = false
+keep asiaRangeLowActive = false
+
+keep londonLiveHigh = na
+keep londonLiveLow = na
+keep londonLiveHighIndex = na
+keep londonLiveLowIndex = na
+keep londonRangeHigh = na
+keep londonRangeLow = na
+keep londonRangeHighIndex = na
+keep londonRangeLowIndex = na
+keep londonRangeEndIndex = na
+keep londonRangeStartKey = na
+keep londonRangeHighActive = false
+keep londonRangeLowActive = false
+
+keep nyLiveHigh = na
+keep nyLiveLow = na
+keep nyLiveHighIndex = na
+keep nyLiveLowIndex = na
+keep nyRangeHigh = na
+keep nyRangeLow = na
+keep nyRangeHighIndex = na
+keep nyRangeLowIndex = na
+keep nyRangeEndIndex = na
+keep nyRangeStartKey = na
+keep nyRangeHighActive = false
+keep nyRangeLowActive = false
+
+keep orLiveHigh = na
+keep orLiveLow = na
+keep orLiveHighIndex = na
+keep orLiveLowIndex = na
+keep orRangeHigh = na
+keep orRangeLow = na
+keep orRangeHighIndex = na
+keep orRangeLowIndex = na
+keep orRangeEndIndex = na
+keep orRangeStartKey = na
+keep orRangeHighActive = false
+keep orRangeLowActive = false
+
+// Live session extreme accumulation. The first outside candle (`isLast`) is not
+// part of the session range, so only in-session candles update these extremes.
+if asia.starts
+    asiaLiveHigh = high
+    asiaLiveLow = low
+    asiaLiveHighIndex = index
+    asiaLiveLowIndex = index
+else if asia.isOpen
+    if na(asiaLiveHigh) or high > asiaLiveHigh
+        asiaLiveHigh = high
+        asiaLiveHighIndex = index
+    if na(asiaLiveLow) or low < asiaLiveLow
+        asiaLiveLow = low
+        asiaLiveLowIndex = index
+
+if london.starts
+    londonLiveHigh = high
+    londonLiveLow = low
+    londonLiveHighIndex = index
+    londonLiveLowIndex = index
+else if london.isOpen
+    if na(londonLiveHigh) or high > londonLiveHigh
+        londonLiveHigh = high
+        londonLiveHighIndex = index
+    if na(londonLiveLow) or low < londonLiveLow
+        londonLiveLow = low
+        londonLiveLowIndex = index
+
+if ny.starts
+    nyLiveHigh = high
+    nyLiveLow = low
+    nyLiveHighIndex = index
+    nyLiveLowIndex = index
+else if ny.isOpen
+    if na(nyLiveHigh) or high > nyLiveHigh
+        nyLiveHigh = high
+        nyLiveHighIndex = index
+    if na(nyLiveLow) or low < nyLiveLow
+        nyLiveLow = low
+        nyLiveLowIndex = index
+
+if openingRange.starts
+    orLiveHigh = high
+    orLiveLow = low
+    orLiveHighIndex = index
+    orLiveLowIndex = index
+else if openingRange.isOpen
+    if na(orLiveHigh) or high > orLiveHigh
+        orLiveHigh = high
+        orLiveHighIndex = index
+    if na(orLiveLow) or low < orLiveLow
+        orLiveLow = low
+        orLiveLowIndex = index
+
+// Freeze the completed session range when the first outside candle appears.
+if asiaJustClosed
+    asiaRangeHigh = asiaLiveHigh
+    asiaRangeLow = asiaLiveLow
+    asiaRangeHighIndex = asiaLiveHighIndex
+    asiaRangeLowIndex = asiaLiveLowIndex
+    asiaRangeEndIndex = index[1]
+    asiaRangeStartKey = asiaStartKey
+    asiaRangeHighActive = true
+    asiaRangeLowActive = true
+
+if londonJustClosed
+    londonRangeHigh = londonLiveHigh
+    londonRangeLow = londonLiveLow
+    londonRangeHighIndex = londonLiveHighIndex
+    londonRangeLowIndex = londonLiveLowIndex
+    londonRangeEndIndex = index[1]
+    londonRangeStartKey = londonStartKey
+    londonRangeHighActive = true
+    londonRangeLowActive = true
+
+if nyJustClosed
+    nyRangeHigh = nyLiveHigh
+    nyRangeLow = nyLiveLow
+    nyRangeHighIndex = nyLiveHighIndex
+    nyRangeLowIndex = nyLiveLowIndex
+    nyRangeEndIndex = index[1]
+    nyRangeStartKey = nyStartKey
+    nyRangeHighActive = true
+    nyRangeLowActive = true
+
+if orJustClosed
+    orRangeHigh = orLiveHigh
+    orRangeLow = orLiveLow
+    orRangeHighIndex = orLiveHighIndex
+    orRangeLowIndex = orLiveLowIndex
+    orRangeEndIndex = index[1]
+    orRangeStartKey = orStartKey
+    orRangeHighActive = true
+    orRangeLowActive = true
+
+// Independent session-level CRT sweep state. Each completed range high/low
+// is eligible until either (a) price wicks through it and closes back inside,
+// which confirms a sweep, or (b) a candle closes through it, which consumes
+// the level without calling it a rejection. The sweep line is anchored at the
+// actual session extreme candle and ends one chart candle before the live bar.
+crtAsiaHighSweep = false
+crtAsiaLowSweep = false
+crtLondonHighSweep = false
+crtLondonLowSweep = false
+crtNyHighSweep = false
+crtNyLowSweep = false
+crtOrHighSweep = false
+crtOrLowSweep = false
+
+if isClosed and crtSessionSweepsInput and sessionTfAllowed
+
+    if showAsiaInput and asiaRangeStartKey >= cutoffDateKey and asiaRangeHighActive and not na(asiaRangeHigh) and index > asiaRangeEndIndex
+        if high > asiaRangeHigh and close < asiaRangeHigh
+            crtAsiaHighSweep = true
+            asiaRangeHighActive = false
+            segment(asiaRangeHighIndex, asiaRangeHigh, index - 1, asiaRangeHigh,
+                crtGreenInput, 2, 'solid', last = 3)
+            if crtSessionSweepLabelsInput
+                label('Asia High Sweep', asiaRangeHigh, crtGreenInput, 'above', x = index - 1, size = 'xs', last = 3)
+        else if close > asiaRangeHigh
+            asiaRangeHighActive = false
+
+    if showAsiaInput and asiaRangeStartKey >= cutoffDateKey and asiaRangeLowActive and not na(asiaRangeLow) and index > asiaRangeEndIndex
+        if low < asiaRangeLow and close > asiaRangeLow
+            crtAsiaLowSweep = true
+            asiaRangeLowActive = false
+            segment(asiaRangeLowIndex, asiaRangeLow, index - 1, asiaRangeLow,
+                crtRedInput, 2, 'solid', last = 3)
+            if crtSessionSweepLabelsInput
+                label('Asia Low Sweep', asiaRangeLow, crtRedInput, 'below', x = index - 1, size = 'xs', last = 3)
+        else if close < asiaRangeLow
+            asiaRangeLowActive = false
+
+    if showLondonInput and londonRangeStartKey >= cutoffDateKey and londonRangeHighActive and not na(londonRangeHigh) and index > londonRangeEndIndex
+        if high > londonRangeHigh and close < londonRangeHigh
+            crtLondonHighSweep = true
+            londonRangeHighActive = false
+            segment(londonRangeHighIndex, londonRangeHigh, index - 1, londonRangeHigh,
+                crtGreenInput, 2, 'solid', last = 3)
+            if crtSessionSweepLabelsInput
+                label('London High Sweep', londonRangeHigh, crtGreenInput, 'above', x = index - 1, size = 'xs', last = 3)
+        else if close > londonRangeHigh
+            londonRangeHighActive = false
+
+    if showLondonInput and londonRangeStartKey >= cutoffDateKey and londonRangeLowActive and not na(londonRangeLow) and index > londonRangeEndIndex
+        if low < londonRangeLow and close > londonRangeLow
+            crtLondonLowSweep = true
+            londonRangeLowActive = false
+            segment(londonRangeLowIndex, londonRangeLow, index - 1, londonRangeLow,
+                crtRedInput, 2, 'solid', last = 3)
+            if crtSessionSweepLabelsInput
+                label('London Low Sweep', londonRangeLow, crtRedInput, 'below', x = index - 1, size = 'xs', last = 3)
+        else if close < londonRangeLow
+            londonRangeLowActive = false
+
+    if showNyInput and nyRangeStartKey >= cutoffDateKey and nyRangeHighActive and not na(nyRangeHigh) and index > nyRangeEndIndex
+        if high > nyRangeHigh and close < nyRangeHigh
+            crtNyHighSweep = true
+            nyRangeHighActive = false
+            segment(nyRangeHighIndex, nyRangeHigh, index - 1, nyRangeHigh,
+                crtGreenInput, 2, 'solid', last = 3)
+            if crtSessionSweepLabelsInput
+                label('NY High Sweep', nyRangeHigh, crtGreenInput, 'above', x = index - 1, size = 'xs', last = 3)
+        else if close > nyRangeHigh
+            nyRangeHighActive = false
+
+    if showNyInput and nyRangeStartKey >= cutoffDateKey and nyRangeLowActive and not na(nyRangeLow) and index > nyRangeEndIndex
+        if low < nyRangeLow and close > nyRangeLow
+            crtNyLowSweep = true
+            nyRangeLowActive = false
+            segment(nyRangeLowIndex, nyRangeLow, index - 1, nyRangeLow,
+                crtRedInput, 2, 'solid', last = 3)
+            if crtSessionSweepLabelsInput
+                label('NY Low Sweep', nyRangeLow, crtRedInput, 'below', x = index - 1, size = 'xs', last = 3)
+        else if close < nyRangeLow
+            nyRangeLowActive = false
+
+    if showOrInput and orRangeStartKey >= cutoffDateKey and orRangeHighActive and not na(orRangeHigh) and index > orRangeEndIndex
+        if high > orRangeHigh and close < orRangeHigh
+            crtOrHighSweep = true
+            orRangeHighActive = false
+            segment(orRangeHighIndex, orRangeHigh, index - 1, orRangeHigh,
+                crtGreenInput, 2, 'solid', last = 3)
+            if crtSessionSweepLabelsInput
+                label('NY OR High Sweep', orRangeHigh, crtGreenInput, 'above', x = index - 1, size = 'xs', last = 3)
+        else if close > orRangeHigh
+            orRangeHighActive = false
+
+    if showOrInput and orRangeStartKey >= cutoffDateKey and orRangeLowActive and not na(orRangeLow) and index > orRangeEndIndex
+        if low < orRangeLow and close > orRangeLow
+            crtOrLowSweep = true
+            orRangeLowActive = false
+            segment(orRangeLowIndex, orRangeLow, index - 1, orRangeLow,
+                crtRedInput, 2, 'solid', last = 3)
+            if crtSessionSweepLabelsInput
+                label('NY OR Low Sweep', orRangeLow, crtRedInput, 'below', x = index - 1, size = 'xs', last = 3)
+        else if close < orRangeLow
+            orRangeLowActive = false
+
+alert(crtAsiaHighSweep, 'Asia High swept and reclaimed', name = 'CRT Asia High Sweep')
+alert(crtAsiaLowSweep, 'Asia Low swept and reclaimed', name = 'CRT Asia Low Sweep')
+alert(crtLondonHighSweep, 'London High swept and reclaimed', name = 'CRT London High Sweep')
+alert(crtLondonLowSweep, 'London Low swept and reclaimed', name = 'CRT London Low Sweep')
+alert(crtNyHighSweep, 'NY High swept and reclaimed', name = 'CRT NY High Sweep')
+alert(crtNyLowSweep, 'NY Low swept and reclaimed', name = 'CRT NY Low Sweep')
+alert(crtOrHighSweep, 'NY OR High swept and reclaimed', name = 'CRT NY OR High Sweep')
+alert(crtOrLowSweep, 'NY OR Low swept and reclaimed', name = 'CRT NY OR Low Sweep')
+
+// Session open / close levels use solid black lines. The same endpoint helper
+// is shared by session range, session open/close, and UTC daily levels.
+sessionOpenLineColor = #000000
+sessionCloseLineColor = #000000
+
+// UTC daily reference lines retain their own normal extension behavior.
+// Session level lines use a separate visibility rule below: they are hidden
+// when the current candle is not near the price level.
+levelExtendBarsInput = input.int(30, 'UTC level extension (bars)',
+    min = 1, max = 500, group = 'Daily Open / Close')
+
+nearPercentInput = input.float(0.25, 'Session / UTC near-price threshold (%)',
+    min = 0.01, max = 5.0, step = 0.01, group = 'Session Line Visibility',
+    tip = 'Session Open / Close / High / Low lines and labels appear only while the current candle is within this percentage distance of that level. Session lines end at the current candle; otherwise they are hidden. UTC references retain their existing extension behavior.')
+
+// Nearby session-level labels are shifted horizontally only; the actual price lines never move.
+sessionLabelCollisionATRInput = input.float(0.18, 'Label collision distance (ATR)',
+    min = 0.01, max = 1.0, step = 0.01, group = 'Session Line Visibility')
+sessionLabelStaggerBarsInput = input.int(8, 'Label horizontal stagger (bars)',
+    min = 2, max = 30, group = 'Session Line Visibility')
+sessionLabelCollisionDistance = na(atr(14)) ? close * 0.0001 : atr(14) * sessionLabelCollisionATRInput
+
+showSessionOpenCloseLabelsInput = input.bool(true, 'Show session open / close labels',
+    group = 'Daily Open / Close')
+
+// COMPLETED SESSION RANGE LEVELS
+showSessionRangeLevelsInput = input.bool(true, 'Show completed session high / low levels when near',
+    group = 'Session Range Levels')
+showSessionRangeLabelsInput = input.bool(true, 'Show session high / low labels',
+    group = 'Session Range Levels')
+sessionRangeLineWidthInput = input.int(1, 'Session range line width',
+    min = 1, max = 3, group = 'Session Range Levels')
+
+// Distance from a price level to the CURRENT CANDLE RANGE.
+// If the level is inside the candle's high-low range, distance is zero.
+// Otherwise use the gap from the nearest candle extreme. This is more
+// faithful to the user's request than checking only the candle close.
+f_sessionLevelIsNear(levelPrice) =>
+    distanceToCandle =
+        na(levelPrice) ? na :
+        levelPrice > high ? levelPrice - high :
+        levelPrice < low ? low - levelPrice : 0
+    nearDistance = close * nearPercentInput / 100
+    not na(distanceToCandle) and distanceToCandle <= nearDistance
+
+// UTC daily reference lines keep their pre-existing extension behavior.
+f_levelEnd(levelPrice) =>
+    nearDistance = close * nearPercentInput / 100
+    isNear = not na(levelPrice) and abs(close - levelPrice) <= nearDistance
+    isNear ? index : index + levelExtendBarsInput
+
+// One registry owns each retained session level exactly once.
+// Each record stores its origin, price, date, colour and short right-edge label.
+// The live renderer below removes and rebuilds these drawings on the latest bar,
+// so an old endpoint can never remain behind after a near-price extension update.
+keep sessionLineRegistry = []
+keep sessionLiveLineDrawings = []
+keep sessionLiveLabelDrawings = []
+keep sessionLiveLabelPrices = []
+keep sessionLiveLabelLanes = []
+
+f_addSessionLine(arr, originIndex, levelPrice, sessionDateKey, lineColor, lineWidth, lineText, showText) =>
+    alreadyRegistered = false
+
+    if not na(sessionDateKey) and arr.size > 0
+        for sessionLineCheck = 0 to 63
+            if sessionLineCheck < arr.size
+                existingSessionLine = arr[sessionLineCheck]
+                if existingSessionLine.dateKey == sessionDateKey and existingSessionLine.text == lineText
+                    alreadyRegistered = true
+
+    // A session boundary can be evaluated more than once while its chart bar
+    // receives live updates. The date + level name guard keeps one registry
+    // record per actual session level rather than adding repeated copies.
+    if not alreadyRegistered and not na(originIndex) and not na(levelPrice) and not na(sessionDateKey)
+        arr.unshift({
+            origin: originIndex,
+            price: levelPrice,
+            dateKey: sessionDateKey,
+            color: lineColor,
+            width: lineWidth,
+            text: lineText,
+            showText: showText
+        })
+        for sessionLineTrim = 0 to 127
+            if arr.size > 64
+                arr.pop()
+    arr.size
+
+// Exact NY Cash / NY OR open equality is one shared level, not two stacked
+// copies. Near-but-different prices remain separate lines and separate labels.
+nyOrOpenExactlySame =
+    showNyInput and
+    showOrInput and
+    not na(nyOpenPrice) and
+    not na(orOpenPrice) and
+    not na(nyStartKey) and
+    not na(orStartKey) and
+    nyStartKey == orStartKey and
+    nyOpenPrice == orOpenPrice
+
+// Register session Opens at their actual first candle.
+if asia.starts and showAsiaInput
+    f_addSessionLine(sessionLineRegistry, asiaStartIndex, asiaOpenPrice, asiaStartKey,
+        sessionOpenLineColor, 1, 'Asia Open', showSessionOpenCloseLabelsInput)
+if london.starts and showLondonInput
+    f_addSessionLine(sessionLineRegistry, londonStartIndex, londonOpenPrice, londonStartKey,
+        sessionOpenLineColor, 1, 'London Open', showSessionOpenCloseLabelsInput)
+if ny.starts and showNyInput
+    nyOpenText = nyOrOpenExactlySame ? 'NY Open / NY OR Open' : 'NY Open'
+    f_addSessionLine(sessionLineRegistry, nyStartIndex, nyOpenPrice, nyStartKey,
+        sessionOpenLineColor, 1, nyOpenText, showSessionOpenCloseLabelsInput)
+if openingRange.starts and showOrInput and not nyOrOpenExactlySame
+    f_addSessionLine(sessionLineRegistry, orStartIndex, orOpenPrice, orStartKey,
+        sessionOpenLineColor, 1, 'NY OR Open', showSessionOpenCloseLabelsInput)
+
+// Register confirmed Close and completed range High/Low only after the session
+// has ended. High/Low origins are the exact candles that made the extremes.
+if asiaJustClosed and showAsiaInput
+    f_addSessionLine(sessionLineRegistry, asiaCloseIndex, asiaClosePrice, asiaCloseStartKey,
+        sessionCloseLineColor, 1, 'Asia Close', showSessionOpenCloseLabelsInput)
+    if showSessionRangeLevelsInput
+        f_addSessionLine(sessionLineRegistry, asiaRangeHighIndex, asiaRangeHigh, asiaRangeStartKey,
+            asiaColorInput, sessionRangeLineWidthInput, 'Asia High', showSessionRangeLabelsInput)
+        f_addSessionLine(sessionLineRegistry, asiaRangeLowIndex, asiaRangeLow, asiaRangeStartKey,
+            asiaColorInput, sessionRangeLineWidthInput, 'Asia Low', showSessionRangeLabelsInput)
+
+if londonJustClosed and showLondonInput
+    f_addSessionLine(sessionLineRegistry, londonCloseIndex, londonClosePrice, londonCloseStartKey,
+        sessionCloseLineColor, 1, 'London Close', showSessionOpenCloseLabelsInput)
+    if showSessionRangeLevelsInput
+        f_addSessionLine(sessionLineRegistry, londonRangeHighIndex, londonRangeHigh, londonRangeStartKey,
+            londonColorInput, sessionRangeLineWidthInput, 'London High', showSessionRangeLabelsInput)
+        f_addSessionLine(sessionLineRegistry, londonRangeLowIndex, londonRangeLow, londonRangeStartKey,
+            londonColorInput, sessionRangeLineWidthInput, 'London Low', showSessionRangeLabelsInput)
+
+if nyJustClosed and showNyInput
+    f_addSessionLine(sessionLineRegistry, nyCloseIndex, nyClosePrice, nyCloseStartKey,
+        sessionCloseLineColor, 1, 'NY Close', showSessionOpenCloseLabelsInput)
+    if showSessionRangeLevelsInput
+        f_addSessionLine(sessionLineRegistry, nyRangeHighIndex, nyRangeHigh, nyRangeStartKey,
+            nyColorInput, sessionRangeLineWidthInput, 'NY High', showSessionRangeLabelsInput)
+        f_addSessionLine(sessionLineRegistry, nyRangeLowIndex, nyRangeLow, nyRangeStartKey,
+            nyColorInput, sessionRangeLineWidthInput, 'NY Low', showSessionRangeLabelsInput)
+
+if orJustClosed and showOrInput
+    f_addSessionLine(sessionLineRegistry, orCloseIndex, orClosePrice, orCloseStartKey,
+        sessionCloseLineColor, 1, 'NY OR Close', showSessionOpenCloseLabelsInput)
+    if showSessionRangeLevelsInput
+        f_addSessionLine(sessionLineRegistry, orRangeHighIndex, orRangeHigh, orRangeStartKey,
+            orColorInput, sessionRangeLineWidthInput, 'NY OR High', showSessionRangeLabelsInput)
+        f_addSessionLine(sessionLineRegistry, orRangeLowIndex, orRangeLow, orRangeStartKey,
+            orColorInput, sessionRangeLineWidthInput, 'NY OR Low', showSessionRangeLabelsInput)
+
+// A single helper draws one line and, optionally, one plain-text label at its
+// right endpoint. No price text or repeated session-group text is added.
+f_drawSessionLevel(lineArr, labelArr, originIndex, levelPrice, endIndex, lineColor, lineStyle, lineWidth, lineText, showText, historyLimit, labelPriceArr, labelLaneArr, collisionDistance, staggerBars) =>
+    if not na(originIndex) and not na(levelPrice) and not na(endIndex)
+        newSessionLine = segment(
+            originIndex,
+            levelPrice,
+            endIndex,
+            levelPrice,
+            lineColor,
+            lineWidth,
+            lineStyle,
+            last = historyLimit
+        )
+        lineArr.push(newSessionLine)
+
+        if showText
+            // Assign a horizontal lane only when another visible label is
+            // sufficiently close in price. The underlying line remains exact.
+            sessionLabelLane = 0
+            if labelPriceArr.size > 0
+                for priorLabelScan = 0 to 95
+                    if priorLabelScan < labelPriceArr.size
+                        priorLabelPrice = labelPriceArr[priorLabelScan]
+                        priorLabelLane = labelLaneArr[priorLabelScan]
+                        if abs(levelPrice - priorLabelPrice) <= collisionDistance
+                            sessionLabelLane = max(sessionLabelLane, priorLabelLane + 1)
+
+            labelPriceArr.push(levelPrice)
+            labelLaneArr.push(sessionLabelLane)
+
+            newSessionText = label(
+                lineText,
+                levelPrice,
+                lineColor,
+                'right',
+                x = endIndex + 1 + sessionLabelLane * staggerBars,
+                shape = 'none',
+                size = 'xs',
+                last = historyLimit
+            )
+            labelArr.push(newSessionText)
+
+    lineArr.size
+
+// Exact same-price levels from the same New York session date share one
+// line and one label. Near-but-different prices remain independent levels.
+f_sessionHasPriorExactDuplicate(arr, scanIndex) =>
+    hasPrior = false
+    currentItem = arr[scanIndex]
+    if scanIndex > 0
+        for priorScan = 0 to 63
+            if priorScan < scanIndex
+                priorItem = arr[priorScan]
+                if priorItem.dateKey == currentItem.dateKey and priorItem.price == currentItem.price
+                    hasPrior = true
+    hasPrior
+
+f_sessionExactGroupOrigin(arr, scanIndex) =>
+    currentItem = arr[scanIndex]
+    earliestOrigin = currentItem.origin
+    for groupScan = 0 to 63
+        if groupScan < arr.size
+            groupItem = arr[groupScan]
+            if groupItem.dateKey == currentItem.dateKey and groupItem.price == currentItem.price
+                earliestOrigin = min(earliestOrigin, groupItem.origin)
+    earliestOrigin
+
+f_sessionExactGroupWidth(arr, scanIndex) =>
+    currentItem = arr[scanIndex]
+    widestLine = currentItem.width
+    for groupScan = 0 to 63
+        if groupScan < arr.size
+            groupItem = arr[groupScan]
+            if groupItem.dateKey == currentItem.dateKey and groupItem.price == currentItem.price
+                widestLine = max(widestLine, groupItem.width)
+    widestLine
+
+f_sessionExactGroupText(arr, scanIndex) =>
+    currentItem = arr[scanIndex]
+    combinedText = ''
+    for groupScan = 0 to 63
+        if groupScan < arr.size
+            groupItem = arr[groupScan]
+            if groupItem.dateKey == currentItem.dateKey and groupItem.price == currentItem.price and groupItem.showText
+                combinedText = combinedText == '' ? groupItem.text : combinedText + ' / ' + groupItem.text
+    combinedText
+
+//====================================================
+// 4. COMPLETED SESSION BOXES
+//====================================================
+
+if asia.isLast and sessionTfAllowed and showAsiaInput and asiaStartKey >= cutoffDateKey
+    box(asia.index, asia.high, index, asia.low,
+        fade(asiaColorInput, 100 - fillTransInput), 'Asia',
+        border = fade(asiaColorInput, 0),
+        width = 1,
+        align = 'left',
+        valign = 'top',
+        size = 's',
+        textColor = asiaColorInput,
+        last = keepInput)
+
+    // Dotted box perimeter.
+    segment(asia.index, asia.high, index, asia.high,
+        asiaColorInput, 1, 'dotted', last = keepInput)
+    segment(asia.index, asia.low, index, asia.low,
+        asiaColorInput, 1, 'dotted', last = keepInput)
+    segment(asia.index, asia.high, asia.index, asia.low,
+        asiaColorInput, 1, 'dotted', last = keepInput)
+    segment(index, asia.high, index, asia.low,
+        asiaColorInput, 1, 'dotted', last = keepInput)
+
+
+if london.isLast and sessionTfAllowed and showLondonInput and londonStartKey >= cutoffDateKey
+    box(london.index, london.high, index, london.low,
+        fade(londonColorInput, 100 - fillTransInput), 'London',
+        border = fade(londonColorInput, 0),
+        width = 1,
+        align = 'left',
+        valign = 'top',
+        size = 's',
+        textColor = londonColorInput,
+        last = keepInput)
+
+    // Dotted box perimeter.
+    segment(london.index, london.high, index, london.high,
+        londonColorInput, 1, 'dotted', last = keepInput)
+    segment(london.index, london.low, index, london.low,
+        londonColorInput, 1, 'dotted', last = keepInput)
+    segment(london.index, london.high, london.index, london.low,
+        londonColorInput, 1, 'dotted', last = keepInput)
+    segment(index, london.high, index, london.low,
+        londonColorInput, 1, 'dotted', last = keepInput)
+
+
+if ny.isLast and sessionTfAllowed and showNyInput and nyStartKey >= cutoffDateKey
+    box(ny.index, ny.high, index, ny.low,
+        fade(nyColorInput, 100 - fillTransInput), 'NY',
+        border = fade(nyColorInput, 0),
+        width = 1,
+        align = 'left',
+        valign = 'top',
+        size = 's',
+        textColor = nyColorInput,
+        last = keepInput)
+
+    // Dotted box perimeter.
+    segment(ny.index, ny.high, index, ny.high,
+        nyColorInput, 1, 'dotted', last = keepInput)
+    segment(ny.index, ny.low, index, ny.low,
+        nyColorInput, 1, 'dotted', last = keepInput)
+    segment(ny.index, ny.high, ny.index, ny.low,
+        nyColorInput, 1, 'dotted', last = keepInput)
+    segment(index, ny.high, index, ny.low,
+        nyColorInput, 1, 'dotted', last = keepInput)
+
+
+
+if openingRange.isLast and sessionTfAllowed and showOrInput and orStartKey >= cutoffDateKey
+    box(openingRange.index, openingRange.high, index, openingRange.low,
+        fade(orColorInput, 100 - fillTransInput), 'NY OR',
+        border = fade(orColorInput, 0),
+        width = 1,
+        align = 'left',
+        valign = 'top',
+        size = 's',
+        textColor = orColorInput,
+        last = keepInput)
+
+    // Dotted box perimeter.
+    segment(openingRange.index, openingRange.high, index, openingRange.high,
+        orColorInput, 1, 'dotted', last = keepInput)
+    segment(openingRange.index, openingRange.low, index, openingRange.low,
+        orColorInput, 1, 'dotted', last = keepInput)
+    segment(openingRange.index, openingRange.high, openingRange.index, openingRange.low,
+        orColorInput, 1, 'dotted', last = keepInput)
+    segment(index, openingRange.high, index, openingRange.low,
+        orColorInput, 1, 'dotted', last = keepInput)
+
+
+
+//====================================================
+// 5. SINGLE MANAGED SESSION-LINE RENDERER
+//====================================================
+
+// On every latest-bar refresh, remove the previous live session lines/labels
+// and redraw the current set once. This is important: an older line with a
+// previous endpoint must not remain behind when price comes near and the new
+// endpoint is moved to the current candle.
+if isLast
+    for sessionLineCleanup = 0 to 95
+        if sessionLiveLineDrawings.size > 0
+            oldSessionLine = sessionLiveLineDrawings.pop()
+            if not na(oldSessionLine)
+                remove(oldSessionLine)
+
+    for sessionLabelCleanup = 0 to 95
+        if sessionLiveLabelDrawings.size > 0
+            oldSessionLabel = sessionLiveLabelDrawings.pop()
+            if not na(oldSessionLabel)
+                remove(oldSessionLabel)
+
+    // Reset only the temporary label-collision map; historical level data remains untouched.
+    for sessionLabelMapCleanup = 0 to 95
+        if sessionLiveLabelPrices.size > 0
+            sessionLiveLabelPrices.pop()
+        if sessionLiveLabelLanes.size > 0
+            sessionLiveLabelLanes.pop()
+
+    if sessionTfAllowed
+
+        // When NY Cash is still active after the Opening Range closes, compare
+        // its developing extreme with the completed OR extreme as well. Equal
+        // prices share one line and one combined label instead of stacking.
+        nyOrLiveHighExactlySame =
+            showDevInput and showNyInput and showOrInput and ny.isOpen and
+            not na(nyLiveHigh) and
+            (openingRange.isOpen ?
+                (not na(orLiveHigh) and nyLiveHigh == orLiveHigh) :
+                (not na(orRangeHigh) and nyStartKey == orRangeStartKey and nyLiveHigh == orRangeHigh))
+
+        nyOrLiveLowExactlySame =
+            showDevInput and showNyInput and showOrInput and ny.isOpen and
+            not na(nyLiveLow) and
+            (openingRange.isOpen ?
+                (not na(orLiveLow) and nyLiveLow == orLiveLow) :
+                (not na(orRangeLow) and nyStartKey == orRangeStartKey and nyLiveLow == orRangeLow))
+
+        // Completed and currently retained session levels. Each registry item
+        // is drawn once only while near, with one label at the right endpoint.
+        if sessionLineRegistry.size > 0
+            for sessionLineScan = 0 to 63
+                if sessionLineScan < sessionLineRegistry.size
+                    retainedSessionLine = sessionLineRegistry[sessionLineScan]
+
+                    skipRetainedOrHigh =
+                        retainedSessionLine.text == 'NY OR High' and nyOrLiveHighExactlySame
+                    skipRetainedOrLow =
+                        retainedSessionLine.text == 'NY OR Low' and nyOrLiveLowExactlySame
+
+                    if retainedSessionLine.dateKey >= cutoffDateKey and
+                        f_sessionLevelIsNear(retainedSessionLine.price) and
+                        not f_sessionHasPriorExactDuplicate(sessionLineRegistry, sessionLineScan) and
+                        not skipRetainedOrHigh and not skipRetainedOrLow
+
+                        // No far-away placeholder line: when near, end exactly
+                        // at the current chart candle. When far, draw nothing.
+                        retainedLineEnd = index
+                        retainedGroupOrigin = f_sessionExactGroupOrigin(sessionLineRegistry, sessionLineScan)
+                        retainedGroupWidth = f_sessionExactGroupWidth(sessionLineRegistry, sessionLineScan)
+                        retainedGroupText = f_sessionExactGroupText(sessionLineRegistry, sessionLineScan)
+
+                        f_drawSessionLevel(
+                            sessionLiveLineDrawings,
+                            sessionLiveLabelDrawings,
+                            retainedGroupOrigin,
+                            retainedSessionLine.price,
+                            retainedLineEnd,
+                            retainedSessionLine.color,
+                            'solid',
+                            retainedGroupWidth,
+                            retainedGroupText,
+                            retainedGroupText != '',
+                            96,
+                            sessionLiveLabelPrices, sessionLiveLabelLanes,
+                            sessionLabelCollisionDistance, sessionLabelStaggerBarsInput)
+
+        // Developing session highs/lows are evaluated independently.
+        // Each level is invisible when the current candle is not near it.
+        // When near, it is drawn from its real extreme candle to the current bar.
+        if showDevInput
+
+            if showAsiaInput and asia.isOpen and asiaStartKey >= cutoffDateKey
+                if f_sessionLevelIsNear(asiaLiveHigh)
+                    f_drawSessionLevel(
+                        sessionLiveLineDrawings,
+                        sessionLiveLabelDrawings,
+                        asiaLiveHighIndex,
+                        asiaLiveHigh,
+                        index,
+                        fade(asiaColorInput, 80),
+                        'dotted',
+                        1,
+                        'Asia High',
+                        showSessionRangeLabelsInput,
+                        96,
+                        sessionLiveLabelPrices, sessionLiveLabelLanes,
+                            sessionLabelCollisionDistance, sessionLabelStaggerBarsInput)
+                if f_sessionLevelIsNear(asiaLiveLow)
+                    f_drawSessionLevel(
+                        sessionLiveLineDrawings,
+                        sessionLiveLabelDrawings,
+                        asiaLiveLowIndex,
+                        asiaLiveLow,
+                        index,
+                        fade(asiaColorInput, 80),
+                        'dotted',
+                        1,
+                        'Asia Low',
+                        showSessionRangeLabelsInput,
+                        96,
+                        sessionLiveLabelPrices, sessionLiveLabelLanes,
+                            sessionLabelCollisionDistance, sessionLabelStaggerBarsInput)
+
+            if showLondonInput and london.isOpen and londonStartKey >= cutoffDateKey
+                if f_sessionLevelIsNear(londonLiveHigh)
+                    f_drawSessionLevel(
+                        sessionLiveLineDrawings,
+                        sessionLiveLabelDrawings,
+                        londonLiveHighIndex,
+                        londonLiveHigh,
+                        index,
+                        fade(londonColorInput, 80),
+                        'dotted',
+                        1,
+                        'London High',
+                        showSessionRangeLabelsInput,
+                        96,
+                        sessionLiveLabelPrices, sessionLiveLabelLanes,
+                            sessionLabelCollisionDistance, sessionLabelStaggerBarsInput)
+                if f_sessionLevelIsNear(londonLiveLow)
+                    f_drawSessionLevel(
+                        sessionLiveLineDrawings,
+                        sessionLiveLabelDrawings,
+                        londonLiveLowIndex,
+                        londonLiveLow,
+                        index,
+                        fade(londonColorInput, 80),
+                        'dotted',
+                        1,
+                        'London Low',
+                        showSessionRangeLabelsInput,
+                        96,
+                        sessionLiveLabelPrices, sessionLiveLabelLanes,
+                            sessionLabelCollisionDistance, sessionLabelStaggerBarsInput)
+
+            if showNyInput and ny.isOpen and nyStartKey >= cutoffDateKey
+                if f_sessionLevelIsNear(nyLiveHigh)
+                    f_drawSessionLevel(
+                        sessionLiveLineDrawings,
+                        sessionLiveLabelDrawings,
+                        nyLiveHighIndex,
+                        nyLiveHigh,
+                        index,
+                        fade(nyColorInput, 80),
+                        'dotted',
+                        1,
+                        nyOrLiveHighExactlySame ? 'NY High / NY OR High' : 'NY High',
+                        showSessionRangeLabelsInput,
+                        96,
+                        sessionLiveLabelPrices, sessionLiveLabelLanes,
+                            sessionLabelCollisionDistance, sessionLabelStaggerBarsInput)
+                if f_sessionLevelIsNear(nyLiveLow)
+                    f_drawSessionLevel(
+                        sessionLiveLineDrawings,
+                        sessionLiveLabelDrawings,
+                        nyLiveLowIndex,
+                        nyLiveLow,
+                        index,
+                        fade(nyColorInput, 80),
+                        'dotted',
+                        1,
+                        nyOrLiveLowExactlySame ? 'NY Low / NY OR Low' : 'NY Low',
+                        showSessionRangeLabelsInput,
+                        96,
+                        sessionLiveLabelPrices, sessionLiveLabelLanes,
+                            sessionLabelCollisionDistance, sessionLabelStaggerBarsInput)
+
+            if showOrInput and openingRange.isOpen and orStartKey >= cutoffDateKey
+                if not nyOrLiveHighExactlySame and f_sessionLevelIsNear(orLiveHigh)
+                    f_drawSessionLevel(
+                        sessionLiveLineDrawings,
+                        sessionLiveLabelDrawings,
+                        orLiveHighIndex,
+                        orLiveHigh,
+                        index,
+                        fade(orColorInput, 80),
+                        'dotted',
+                        1,
+                        'NY OR High',
+                        showSessionRangeLabelsInput,
+                        96,
+                        sessionLiveLabelPrices, sessionLiveLabelLanes,
+                            sessionLabelCollisionDistance, sessionLabelStaggerBarsInput)
+                if not nyOrLiveLowExactlySame and f_sessionLevelIsNear(orLiveLow)
+                    f_drawSessionLevel(
+                        sessionLiveLineDrawings,
+                        sessionLiveLabelDrawings,
+                        orLiveLowIndex,
+                        orLiveLow,
+                        index,
+                        fade(orColorInput, 80),
+                        'dotted',
+                        1,
+                        'NY OR Low',
+                        showSessionRangeLabelsInput,
+                        96,
+                        sessionLiveLabelPrices, sessionLiveLabelLanes,
+                            sessionLabelCollisionDistance, sessionLabelStaggerBarsInput)
+
+//====================================================
+// 6. PREVIOUS DAY HIGH / LOW
+//====================================================
+
+pdAdjTime =
+    time + (pdRolloverInput == 0 ? 0 : 24 - pdRolloverInput) * 3600000
+
+pdDayKey =
+    year('America/New_York', pdAdjTime) * 10000 +
+    month('America/New_York', pdAdjTime) * 100 +
+    day('America/New_York', pdAdjTime)
+
+newNyDay = pdDayKey != pdDayKey[1]
+
+// Current day.
+keep dayHi = na
+keep dayLo = na
+keep dayHiBar = na
+keep dayLoBar = na
+
+// Previous day.
+keep pdHi = na
+keep pdLo = na
+keep pdHiBar = na
+keep pdLoBar = na
+
+if isFirst
+    dayHi = high
+    dayLo = low
+    dayHiBar = index
+    dayLoBar = index
+else if newNyDay
+
+    pdHi = dayHi
+    pdLo = dayLo
+
+    pdHiBar = dayHiBar
+    pdLoBar = dayLoBar
+
+    dayHi = high
+    dayLo = low
+
+    dayHiBar = index
+    dayLoBar = index
+
+else
+
+    if high > dayHi
+        dayHi = high
+        dayHiBar = index
+
+    if low < dayLo
+        dayLo = low
+        dayLoBar = index
+
+//====================================================
+// 7. UTC DAILY OPEN + PREVIOUS UTC DAILY OPEN / CLOSE
+//====================================================
+
+// BTC trades 24/7. The current UTC Open is the first chart candle at the
+// UTC date boundary. At the next boundary, preserve both the prior day's
+// Open and the prior day's final Close as separate reference prices.
+// Current UTC Open and Previous UTC Close are adjacent boundary prices;
+// they often match or are very close, but are not forced to be identical.
+utcDayKey =
+    year('UTC') * 10000 +
+    month('UTC') * 100 +
+    day('UTC')
+
+newUtcDay = utcDayKey != utcDayKey[1]
+
+keep utcDayOpenPrice = na
+keep utcDayOpenBar = na
+keep utcDayOpenValid = false
+
+keep prevUtcDayOpenPrice = na
+keep prevUtcDayOpenBar = na
+
+keep prevUtcDayClosePrice = na
+keep prevUtcDayCloseBar = na
+
+if isFirst
+    // A first loaded intraday candle is not necessarily the true UTC Open.
+    // Accept it only if its timestamp is exactly at 00:00 UTC. On daily bars,
+    // that is the native day-opening candle as well.
+    firstBarIsUtcBoundary =
+        hour('UTC', time) == 0 and
+        minute('UTC', time) == 0
+
+    utcDayOpenPrice = open
+    utcDayOpenBar = index
+    utcDayOpenValid = firstBarIsUtcBoundary
+
+else if newUtcDay
+    // Carry forward the previous UTC day's actual Open only if its boundary
+    // was observed in the loaded chart history.
+    prevUtcDayOpenPrice = utcDayOpenValid ? utcDayOpenPrice : na
+    prevUtcDayOpenBar = utcDayOpenValid ? utcDayOpenBar : na
+
+    // The final chart candle before the new UTC date supplies its close.
+    prevUtcDayClosePrice = close[1]
+    prevUtcDayCloseBar = index[1]
+
+    // First candle of the new UTC day supplies the current daily Open.
+    utcDayOpenPrice = open
+    utcDayOpenBar = index
+    utcDayOpenValid = true
+
+// The previous UTC open is the prior day's first trade/first candle Open.
+// The previous UTC close is the prior day's final candle Close.
+// The current UTC Open and Previous UTC Close are merged only if exactly equal;
+// otherwise both prices are retained and drawn separately.
+utcOpenMatchesPrevClose =
+    not na(utcDayOpenPrice) and
+    not na(prevUtcDayClosePrice) and
+    utcDayOpenPrice == prevUtcDayClosePrice
+
+if isLast and showDayOpenCloseInput and utcDailyTfAllowed
+
+    if not na(prevUtcDayOpenPrice) and not na(prevUtcDayOpenBar)
+        segment(prevUtcDayOpenBar, prevUtcDayOpenPrice,
+            f_levelEnd(prevUtcDayOpenPrice), prevUtcDayOpenPrice,
+            prevDayOpenColorInput, 1, 'solid')
+
+        label('Previous UTC Open', prevUtcDayOpenPrice,
+            fade(prevDayOpenColorInput, 0),
+            'above', x = index, size = 's',
+            textColor = prevDayOpenColorInput)
+
+    if utcOpenMatchesPrevClose
+        // One visible line for a price shared by these two boundary references.
+        // Start at the earlier previous-close candle so the shared level reaches
+        // back to the true boundary while remaining extended to the current bar.
+        segment(prevUtcDayCloseBar, prevUtcDayClosePrice,
+            f_levelEnd(utcDayOpenPrice), utcDayOpenPrice,
+            dayOpenColorInput, 1, 'solid')
+
+        label('UTC Day Open + Previous UTC Close', utcDayOpenPrice,
+            fade(dayOpenColorInput, 0),
+            'below', x = index, size = 's',
+            textColor = dayOpenColorInput)
+
+    else
+        if utcDayOpenValid and not na(utcDayOpenPrice)
+            segment(utcDayOpenBar, utcDayOpenPrice,
+                f_levelEnd(utcDayOpenPrice), utcDayOpenPrice,
+                dayOpenColorInput, 1, 'solid')
+
+            label('UTC Day Open', utcDayOpenPrice,
+                fade(dayOpenColorInput, 0),
+                'below', x = index, size = 's',
+                textColor = dayOpenColorInput)
+
+        if not na(prevUtcDayClosePrice)
+            segment(prevUtcDayCloseBar, prevUtcDayClosePrice,
+                f_levelEnd(prevUtcDayClosePrice), prevUtcDayClosePrice,
+                dayCloseColorInput, 1, 'solid')
+
+            label('Previous UTC Close', prevUtcDayClosePrice,
+                fade(dayCloseColorInput, 0),
+                'above', x = index, size = 's',
+                textColor = dayCloseColorInput)
+
+//====================================================
+// 8. PREVIOUS WEEK HIGH / LOW
+//====================================================
+
+nyWeekKey =
+    year('America/New_York') * 100 +
+    week('America/New_York')
+
+newNyWeek = nyWeekKey != nyWeekKey[1]
+
+// Current week.
+keep weekHi = na
+keep weekLo = na
+keep weekStartBar = na
+
+// Previous week.
+keep pwHi = na
+keep pwLo = na
+keep pwStartBar = na
+
+if isFirst
+
+    weekHi = high
+    weekLo = low
+    weekStartBar = index
+
+else if newNyWeek
+
+    pwHi = weekHi
+    pwLo = weekLo
+    pwStartBar = weekStartBar
+
+    weekHi = high
+    weekLo = low
+    weekStartBar = index
+
+else
+
+    weekHi = max(weekHi, high)
+    weekLo = min(weekLo, low)
+
+//====================================================
+// 9. PREVIOUS MONTH HIGH / LOW
+//====================================================
+
+nyMonthKey =
+    year('America/New_York') * 100 +
+    month('America/New_York')
+
+newNyMonth = nyMonthKey != nyMonthKey[1]
+
+// Current month.
+keep monthHi = na
+keep monthLo = na
+keep monthStartBar = na
+
+// Previous month.
+keep pmHi = na
+keep pmLo = na
+keep pmStartBar = na
+
+if isFirst
+
+    monthHi = high
+    monthLo = low
+    monthStartBar = index
+
+else if newNyMonth
+
+    pmHi = monthHi
+    pmLo = monthLo
+    pmStartBar = monthStartBar
+
+    monthHi = high
+    monthLo = low
+    monthStartBar = index
+
+else
+
+    monthHi = max(monthHi, high)
+    monthLo = min(monthLo, low)
+
+//====================================================
+// 10. DRAW PREVIOUS LEVEL LINES
+//====================================================
+
+if isLast and calendarTfAllowed
+
+    if showPdInput and not na(pdHi)
+        segment(pdHiBar, pdHi, index, pdHi,
+            pdColorInput, 1, 'solid')
+
+    if showPdInput and not na(pdLo)
+        segment(pdLoBar, pdLo, index, pdLo,
+            pdColorInput, 1, 'solid')
+
+    if showPwInput and not na(pwHi)
+        segment(pwStartBar, pwHi, index, pwHi,
+            pwColorInput, 1, 'solid')
+
+    if showPwInput and not na(pwLo)
+        segment(pwStartBar, pwLo, index, pwLo,
+            pwColorInput, 1, 'solid')
+
+    if showPmInput and not na(pmHi)
+        segment(pmStartBar, pmHi, index, pmHi,
+            pmColorInput, 1, 'solid')
+
+    if showPmInput and not na(pmLo)
+        segment(pmStartBar, pmLo, index, pmLo,
+            pmColorInput, 1, 'solid')
+
+//====================================================
+// 11. MERGED PREVIOUS LEVEL LABELS
+//====================================================
+
+if isLast and calendarTfAllowed
+
+    // HIGH LABELS
+    if showPdInput and not na(pdHi)
+
+        pdhText = 'PDH'
+
+        if showPwInput and not na(pwHi) and pdHi == pwHi
+            pdhText = pdhText + ' + PWH'
+
+        if showPmInput and not na(pmHi) and pdHi == pmHi
+            pdhText = pdhText + ' + PMH'
+
+        if (showPwInput and not na(pwHi) and pdHi == pwHi) or
+           (showPmInput and not na(pmHi) and pdHi == pmHi)
+
+            label(pdhText + ' ' + price(pdHi), pdHi,
+                fade(pdColorInput, 0),
+                'above', x = index, size = 's',
+                textColor = pdColorInput)
+        else
+            label('PDH', pdHi, fade(pdColorInput, 0),
+                'above', x = index, size = 's',
+                textColor = pdColorInput)
+
+    if showPwInput and not na(pwHi) and
+       not (showPdInput and not na(pdHi) and pdHi == pwHi)
+
+        pwhText = 'PWH'
+
+        if showPmInput and not na(pmHi) and pwHi == pmHi
+            pwhText = pwhText + ' + PMH'
+
+        if showPmInput and not na(pmHi) and pwHi == pmHi
+            label(pwhText + ' ' + price(pwHi), pwHi,
+                fade(pwColorInput, 0),
+                'above', x = index, size = 's',
+                textColor = pwColorInput)
+        else
+            label('PWH ' + price(pwHi), pwHi,
+                fade(pwColorInput, 0),
+                'above', x = index, size = 's',
+                textColor = pwColorInput)
+
+    if showPmInput and not na(pmHi) and
+       not (showPdInput and not na(pdHi) and pmHi == pdHi) and
+       not (showPwInput and not na(pwHi) and pmHi == pwHi)
+
+        label('PMH ' + price(pmHi), pmHi,
+            fade(pmColorInput, 0),
+            'above', x = index, size = 's',
+            textColor = pmColorInput)
+
+    // LOW LABELS
+    if showPdInput and not na(pdLo)
+
+        pdlText = 'PDL'
+
+        if showPwInput and not na(pwLo) and pdLo == pwLo
+            pdlText = pdlText + ' + PWL'
+
+        if showPmInput and not na(pmLo) and pdLo == pmLo
+            pdlText = pdlText + ' + PML'
+
+        if (showPwInput and not na(pwLo) and pdLo == pwLo) or
+           (showPmInput and not na(pmLo) and pdLo == pmLo)
+
+            label(pdlText + ' ' + price(pdLo), pdLo,
+                fade(pdColorInput, 0),
+                'below', x = index, size = 's',
+                textColor = pdColorInput)
+        else
+            label('PDL', pdLo, fade(pdColorInput, 0),
+                'below', x = index, size = 's',
+                textColor = pdColorInput)
+
+    if showPwInput and not na(pwLo) and
+       not (showPdInput and not na(pdLo) and pdLo == pwLo)
+
+        pwlText = 'PWL'
+
+        if showPmInput and not na(pmLo) and pwLo == pmLo
+            pwlText = pwlText + ' + PML'
+
+        if showPmInput and not na(pmLo) and pwLo == pmLo
+            label(pwlText + ' ' + price(pwLo), pwLo,
+                fade(pwColorInput, 0),
+                'below', x = index, size = 's',
+                textColor = pwColorInput)
+        else
+            label('PWL ' + price(pwLo), pwLo,
+                fade(pwColorInput, 0),
+                'below', x = index, size = 's',
+                textColor = pwColorInput)
+
+    if showPmInput and not na(pmLo) and
+       not (showPdInput and not na(pdLo) and pmLo == pdLo) and
+       not (showPwInput and not na(pwLo) and pmLo == pwLo)
+
+        label('PML ' + price(pmLo), pmLo,
+            fade(pmColorInput, 0),
+            'below', x = index, size = 's',
+            textColor = pmColorInput)
+
+//====================================================
+// 12. SESSION COUNTDOWN DASHBOARD
+//====================================================
+
+// Current New York clock in minutes.
+nyHourNow = hour('America/New_York', now)
+nyMinuteNow = minute('America/New_York', now)
+nyCurrentMinutes = nyHourNow * 60 + nyMinuteNow
+
+// Convert remaining minutes into HH:MM.
+f_countdown(minutesLeft) =>
+    hoursLeft = floor(minutesLeft / 60)
+    minsLeft = minutesLeft % 60
+    text(hoursLeft, '00') + ':' +
+        text(minsLeft, '00')
+
+// Calculate countdown for a session.
+f_sessionCountdown(startMinute, endMinute, currentlyOpen) =>
+    sessionIsOpen =
+        startMinute < endMinute ?
+        (nyCurrentMinutes >= startMinute and nyCurrentMinutes < endMinute) :
+        (nyCurrentMinutes >= startMinute or nyCurrentMinutes < endMinute)
+
+    remaining =
+        sessionIsOpen ?
+        (endMinute - nyCurrentMinutes + 1440) % 1440 :
+        (startMinute - nyCurrentMinutes + 1440) % 1440
+
+    sessionStatus = sessionIsOpen ? 'OPEN' : 'CLOSED'
+    countdownLabel = sessionIsOpen ? 'Closes in ' : 'Opens in '
+
+    [sessionStatus, countdownLabel + f_countdown(remaining)]
+
+// Session countdown values.
+[asiaStatus, asiaCountdown] =
+    f_sessionCountdown(1200, 0, asia.isOpen)
+
+[londonStatus, londonCountdown] =
+    f_sessionCountdown(180, 690, london.isOpen)
+
+[nyStatus, nyCountdown] =
+    f_sessionCountdown(570, 960, ny.isOpen)
+
+[orStatus, orCountdown] =
+    f_sessionCountdown(570, 630, openingRange.isOpen)
+
+sessionTfStatus = sessionTfAligned ? 'ALIGNED' : strictTimeframeGuardInput ? 'INTRADAY ONLY' : 'APPROX.'
+calendarTfStatus = nyCalendarTfAligned ? 'ALIGNED' : strictTimeframeGuardInput ? 'INTRADAY ONLY' : 'APPROX.'
+crtSourceTfStatus = crtSourceTfAligned ? 'ALIGNED' : strictTimeframeGuardInput ? 'SOURCE TOO LOW' : 'APPROX.'
+utcDailyTfStatus = utcDailyTfAligned ? 'ALIGNED' : strictTimeframeGuardInput ? 'UNAVAILABLE' : 'APPROX.'
+
+// Dashboard.
+if isLast and showDashboardInput
+
+    dashboardRows = [
+        [
+            {text: 'SESSION / INFO', bold: true},
+            {text: 'STATUS', bold: true},
+            {text: 'COUNTDOWN / TF', bold: true}
+        ],
+        [
+            {text: 'Asia', color: #FFFFFF},
+            {text: asiaStatus, color: asia.isOpen ? #00C853 : #FF5252, bold: true},
+            {text: asiaCountdown, color: #FFFFFF}
+        ],
+        [
+            {text: 'London', color: #FFFFFF},
+            {text: londonStatus, color: london.isOpen ? #00C853 : #FF5252, bold: true},
+            {text: londonCountdown, color: #FFFFFF}
+        ],
+        [
+            {text: 'NY Cash', color: #FFFFFF},
+            {text: nyStatus, color: ny.isOpen ? #00C853 : #FF5252, bold: true},
+            {text: nyCountdown, color: #FFFFFF}
+        ],
+        [
+            {text: 'NY Opening Range', color: #FFFFFF},
+            {text: orStatus, color: openingRange.isOpen ? #00C853 : #FF5252, bold: true},
+            {text: orCountdown, color: #FFFFFF}
+        ],
+        [
+            {text: 'Session timeframe', color: #FFFFFF},
+            {text: sessionTfStatus, color: sessionTfAligned ? #00C853 : strictTimeframeGuardInput ? #FF5252 : #FFC107, bold: true},
+            {text: 'Intraday only', color: #FFFFFF}
+        ],
+        [
+            {text: 'NY calendar levels', color: #FFFFFF},
+            {text: calendarTfStatus, color: nyCalendarTfAligned ? #00C853 : strictTimeframeGuardInput ? #FF5252 : #FFC107, bold: true},
+            {text: 'PD / PW / PM', color: #FFFFFF}
+        ],
+        [
+            {text: 'CRT 1H source', color: #FFFFFF},
+            {text: crtSourceTfStatus, color: crtSourceTfAligned ? #00C853 : strictTimeframeGuardInput ? #FF5252 : #FFC107, bold: true},
+            {text: 'Target CRT / side candles', color: #FFFFFF}
+        ],
+        [
+            {text: 'UTC current O / previous O+C', color: #FFFFFF},
+            {text: utcDailyTfStatus, color: utcDailyTfAligned ? #00C853 : strictTimeframeGuardInput ? #FF5252 : #FFC107, bold: true},
+            {text: '1D supported', color: #FFFFFF}
+        ]
+    ]
+
+    table(
+        'top right',
+        dashboardRows,
+        color = #111111,
+        textColor = #FFFFFF,
+        border = #555555,
+        frame = #555555,
+        size = 'xs'
+    )
+
+
+//====================================================
+// 13. ORIGINAL CRT MODULES (PRESERVED)
+//====================================================
+
+//====================================================
+// 4. CRT TARGET-TIMEFRAME DATA
+//====================================================
+
+crtSourceTime = tf(crtTfInput, time)
+crtSourceHigh = tf(crtTfInput, high)
+crtSourceLow = tf(crtTfInput, low)
+crtSourceClose = tf(crtTfInput, close)
+
+crtSourceNewBar = changed(crtSourceTime)
+
+// Chart index where the currently forming CRT timeframe candle began.
+keep crtSourceStartIndex = na
+
+// One-candle pending reference. It is consumed after the next CRT candle closes.
+keep crtPendingHigh = na
+keep crtPendingLow = na
+keep crtPendingOriginIndex = na
+keep crtPendingTarget = false
+
+crtH1HighSweep = false
+crtH1LowSweep = false
+
+if isFirst
+    crtSourceStartIndex = index
+
+if not crtEnableH1Input or not crtSourceTfAllowed
+    crtPendingHigh = na
+    crtPendingLow = na
+    crtPendingOriginIndex = na
+    crtPendingTarget = false
+
+if crtEnableH1Input and crtSourceTfAllowed and crtSourceNewBar and not na(crtSourceTime[1])
+
+    // The prior source candle has just completed.
+    completedTime = crtSourceTime[1]
+    completedHigh = crtSourceHigh[1]
+    completedLow = crtSourceLow[1]
+    completedClose = crtSourceClose[1]
+
+    // First, test the completed candle against the target saved earlier.
+    // This means only the immediately following CRT-timeframe candle qualifies.
+    if crtPendingTarget and
+        not na(crtPendingHigh) and
+        not na(crtPendingLow) and
+        not na(completedHigh) and
+        not na(completedLow) and
+        not na(completedClose)
+
+        crtH1HighSweep =
+            completedHigh > crtPendingHigh and
+            completedClose < crtPendingHigh
+
+        crtH1LowSweep =
+            completedLow < crtPendingLow and
+            completedClose > crtPendingLow
+
+        if crtH1HighSweep
+            segment(
+                crtPendingOriginIndex,
+                crtPendingHigh,
+                index - 1,
+                crtPendingHigh,
+                crtGreenInput,
+                2,
+                'solid',
+                last = 3
+            )
+
+        if crtH1LowSweep
+            segment(
+                crtPendingOriginIndex,
+                crtPendingLow,
+                index - 1,
+                crtPendingLow,
+                crtRedInput,
+                2,
+                'solid',
+                last = 3
+            )
+
+        // Consume the reference whether it was swept or not.
+        crtPendingHigh = na
+        crtPendingLow = na
+        crtPendingOriginIndex = na
+        crtPendingTarget = false
+
+    // Save this completed candle if it opened at a target New York hour.
+    completedHour = hour('America/New_York', completedTime)
+
+    if completedHour == 6 or completedHour == 10 or completedHour == 14
+        crtPendingHigh = completedHigh
+        crtPendingLow = completedLow
+        crtPendingOriginIndex = crtSourceStartIndex
+        crtPendingTarget = true
+
+    // Current chart bar begins the next CRT timeframe candle.
+    crtSourceStartIndex = index
+
+alert(crtH1HighSweep, 'CRT target-hour high sweep',
+    name = 'CRT Target-Hour High Sweep')
+
+alert(crtH1LowSweep, 'CRT target-hour low sweep',
+    name = 'CRT Target-Hour Low Sweep')
+
+//====================================================
+// 5. BIG-CANDLE CRT TEST
+//====================================================
+
+crtUpperWick = high - max(open, close)
+crtLowerWick = min(open, close) - low
+crtTotalWick = crtUpperWick + crtLowerWick
+crtTotalSize = high - low
+
+crtIsLarge =
+    crtTotalSize > 0 and
+    crtTotalWick / crtTotalSize <= crtMaxWickInput
+
+crtShouldCheck = crtBigOnlyInput ? crtIsLarge : true
+
+// Store one qualifying reference candle and test only its next chart candle.
+keep crtBigReferenceHigh = na
+keep crtBigReferenceLow = na
+keep crtBigReferenceIndex = na
+
+crtBigHighSweep = false
+crtBigLowSweep = false
+
+if isClosed
+
+    if not na(crtBigReferenceIndex) and index == crtBigReferenceIndex + 1
+
+        crtBigHighSweep =
+            high > crtBigReferenceHigh and
+            close < crtBigReferenceHigh and
+            close < open
+
+        crtBigLowSweep =
+            low < crtBigReferenceLow and
+            close > crtBigReferenceLow and
+            close > open
+
+        if crtBigHighSweep
+            segment(
+                crtBigReferenceIndex,
+                crtBigReferenceHigh,
+                index,
+                crtBigReferenceHigh,
+                crtGreenInput,
+                2,
+                'solid',
+                last = 3
+            )
+
+        if crtBigLowSweep
+            segment(
+                crtBigReferenceIndex,
+                crtBigReferenceLow,
+                index,
+                crtBigReferenceLow,
+                crtRedInput,
+                2,
+                'solid',
+                last = 3
+            )
+
+        // A reference is valid for one following chart candle only.
+        crtBigReferenceHigh = na
+        crtBigReferenceLow = na
+        crtBigReferenceIndex = na
+
+    // The current completed candle can become the next reference.
+    if crtShouldCheck
+        crtBigReferenceHigh = high
+        crtBigReferenceLow = low
+        crtBigReferenceIndex = index
+
+alert(crtBigHighSweep, 'CRT big-candle high sweep',
+    name = 'CRT Big-Candle High Sweep')
+
+alert(crtBigLowSweep, 'CRT big-candle low sweep',
+    name = 'CRT Big-Candle Low Sweep')
+
+//====================================================
+// 6. CRT TARGET CANDLE / BIG CANDLE COLORING
+//====================================================
+
+crtCurrentHour = not na(crtSourceTime) ? hour('America/New_York', crtSourceTime) : na
+
+crtIsTargetCandle =
+    crtEnableH1Input and
+    crtSourceTfAllowed and
+    (crtCurrentHour == 6 or crtCurrentHour == 10 or crtCurrentHour == 14)
+
+crtBigCandleColor =
+    crtBigOnlyInput and crtIsLarge ?
+    (close > open ? #00C853 : #F23645) : na
+
+// On a chart below the CRT timeframe, mark only the first chart bar
+// of the selected HTF candle instead of tinting every lower-timeframe bar.
+crtTargetCandleColor =
+    crtIsTargetCandle and crtSourceNewBar ? fade(#F23645, 35) : na
+
+crtFinalCandleColor =
+    not na(crtBigCandleColor) ? crtBigCandleColor : crtTargetCandleColor
+
+if not na(crtFinalCandleColor)
+    paint(crtFinalCandleColor)
+
+//====================================================
+// 7. HTF CANDLE DATA STORE - NATIVE LIVE CHART AGGREGATION
+//====================================================
+
+// Only the HTF period boundary comes from tf(). The candle OHLC is built
+// directly from the chart's current OHLC, matching the native CRT-only source.
+// This avoids waiting for HTF OHLC requests or a separate 1-second feed.
+crtBoxSourceTime = tf(crtBoxTfInput, time)
+crtBoxSourceNewPeriod = changed(crtBoxSourceTime)
+
+// Detect the actual selected side-candle duration from its period boundaries.
+// This keeps the timeframe guard correct when the user changes the side-candle TF.
+keep crtBoxDetectedPeriodMs = na
+if crtBoxSourceNewPeriod and not na(crtBoxSourceTime[1])
+    crtBoxDetectedPeriodMs = crtBoxSourceTime - crtBoxSourceTime[1]
+
+crtBoxTfAligned =
+    chartBarDurationStable and
+    not na(crtBoxDetectedPeriodMs) and
+    chartBarDurationMs <= crtBoxDetectedPeriodMs and
+    crtBoxDetectedPeriodMs % chartBarDurationMs == 0
+crtBoxTfAllowed = not strictTimeframeGuardInput or crtBoxTfAligned
+
+// Newest completed HTF candles are stored first.
+keep crtBoxHistory = []
+keep crtBoxHistoryDrawings = []
+keep crtBoxLiveDrawings = []
+
+// Current developing HTF candle, aggregated from chart candles.
+keep crtBoxAggTime = na
+keep crtBoxAggOpen = na
+keep crtBoxAggHigh = na
+keep crtBoxAggLow = na
+keep crtBoxAggClose = na
+
+// Last chart index at which historical side candles were positioned.
+keep crtBoxLastRenderIndex = na
+
+// Last values used to draw the current developing side candle.
+keep crtBoxLastLiveOpen = na
+keep crtBoxLastLiveHigh = na
+keep crtBoxLastLiveLow = na
+keep crtBoxLastLiveClose = na
+keep crtBoxLastLiveSpecial = false
+
+// Initialize the aggregator from the current chart candle.
+if isFirst and not na(crtBoxSourceTime)
+    crtBoxAggTime = crtBoxSourceTime
+    crtBoxAggOpen = open
+    crtBoxAggHigh = high
+    crtBoxAggLow = low
+    crtBoxAggClose = close
+
+// Detect a new HTF period. On the boundary, finalize the candle that was
+// aggregated from chart OHLC, then start the next period from the current bar.
+crtBoxPeriodChanged =
+    not na(crtBoxSourceTime) and
+    not na(crtBoxAggTime) and
+    crtBoxSourceTime != crtBoxAggTime
+
+if crtBoxPeriodChanged
+
+    // Use the exact stored HTF opening timestamp for BOTH historical and live
+    // target-hour classification. This is identical on 15M, 1H, and other
+    // supported chart intervals because it comes from the same HTF boundary.
+    crtBoxCompletedHour = hour('America/New_York', crtBoxAggTime)
+
+    crtBoxHistory.unshift({
+        o: crtBoxAggOpen,
+        h: crtBoxAggHigh,
+        l: crtBoxAggLow,
+        c: crtBoxAggClose,
+        special: crtBoxCompletedHour == 6 or
+                 crtBoxCompletedHour == 10 or
+                 crtBoxCompletedHour == 14
+    })
+
+    // Keep only the requested number of historical candles minus the live one.
+    for crtHistoryTrimIndex = 0 to 29
+        if crtBoxHistory.size > crtBoxMaxInput - 1
+            crtBoxHistory.pop()
+
+    // Start aggregating the new HTF candle from the current chart candle.
+    crtBoxAggTime = crtBoxSourceTime
+    crtBoxAggOpen = open
+    crtBoxAggHigh = high
+    crtBoxAggLow = low
+    crtBoxAggClose = close
+
+else if not na(crtBoxAggTime)
+
+    // Update the developing HTF candle from the chart's live OHLC on every
+    // recalculation. The current close follows price immediately; high/low
+    // retain the full range accumulated across chart candles in this HTF bar.
+    crtBoxAggHigh = max(crtBoxAggHigh, high)
+    crtBoxAggLow = min(crtBoxAggLow, low)
+    crtBoxAggClose = close
+
+//====================================================
+// 8. DRAW HTF CANDLES TO THE RIGHT OF PRICE
+//====================================================
+
+// Completed candles rebuild only when the chart advances to a new bar.
+// The live side candle redraws independently whenever its native aggregate
+// OHLC or its target-hour classification changes.
+crtNeedsHistoryRebuild =
+    isLast and
+    (na(crtBoxLastRenderIndex) or index != crtBoxLastRenderIndex)
+
+if crtNeedsHistoryRebuild
+
+    // Remove completed-candle drawings before repositioning them.
+    for crtHistoryCleanupIndex = 0 to crtBoxMaxInput * 3 - 1
+        if crtBoxHistoryDrawings.size > 0
+            oldHistoryDrawing = crtBoxHistoryDrawings.pop()
+            if not na(oldHistoryDrawing)
+                remove(oldHistoryDrawing)
+
+    // Reposition the live candle for the new chart-bar-relative slot.
+    for crtLiveCleanupIndex = 0 to 2
+        if crtBoxLiveDrawings.size > 0
+            oldLiveDrawing = crtBoxLiveDrawings.pop()
+            if not na(oldLiveDrawing)
+                remove(oldLiveDrawing)
+
+    crtBoxLastLiveOpen = na
+    crtBoxLastLiveHigh = na
+    crtBoxLastLiveLow = na
+    crtBoxLastLiveClose = na
+    crtBoxLastLiveSpecial = false
+
+    if crtShowBoxesInput and crtBoxTfAllowed
+
+        crtDisplayCount = min(crtBoxHistory.size + 1, crtBoxMaxInput)
+        crtHistoricalCount = crtDisplayCount - 1
+
+        if crtHistoricalCount > 0
+
+            for crtHistoryDrawIndex = 0 to crtHistoricalCount - 1
+
+                crtStoredCandle = crtBoxHistory[crtHistoryDrawIndex]
+
+                crtCandleOpen = crtStoredCandle.o
+                crtCandleHigh = crtStoredCandle.h
+                crtCandleLow = crtStoredCandle.l
+                crtCandleClose = crtStoredCandle.c
+                crtCandleSpecial = crtStoredCandle.special
+
+                crtCandleShift =
+                    crtBoxOffset +
+                    (crtBoxWidth + crtBoxGap) *
+                    (crtDisplayCount - crtHistoryDrawIndex - 2)
+
+                crtCandleLeft = index + crtCandleShift
+                crtCandleRight = crtCandleLeft + crtBoxWidth
+                crtCandleMiddle = crtCandleLeft + floor(crtBoxWidth / 2)
+
+                crtCandleBodyTop = max(crtCandleOpen, crtCandleClose)
+                crtCandleBodyBottom = min(crtCandleOpen, crtCandleClose)
+
+                crtCandleColor = crtCandleSpecial ? #9C27B0 :
+                    (crtCandleClose >= crtCandleOpen ? #00C853 : #F23645)
+
+                crtCandleBorder = crtCandleSpecial ? #9C27B0 : #202020
+
+                crtCandleBody = box(
+                    crtCandleLeft,
+                    crtCandleBodyTop,
+                    crtCandleRight,
+                    crtCandleBodyBottom,
+                    fade(crtCandleColor, 25),
+                    border = crtCandleBorder,
+                    width = 1
+                )
+
+                crtBoxUpperWick = segment(
+                    crtCandleMiddle,
+                    crtCandleHigh,
+                    crtCandleMiddle,
+                    crtCandleBodyTop,
+                    crtCandleBorder,
+                    1,
+                    'solid'
+                )
+
+                crtBoxLowerWick = segment(
+                    crtCandleMiddle,
+                    crtCandleBodyBottom,
+                    crtCandleMiddle,
+                    crtCandleLow,
+                    crtCandleBorder,
+                    1,
+                    'solid'
+                )
+
+                crtBoxHistoryDrawings.push(crtCandleBody)
+                crtBoxHistoryDrawings.push(crtBoxUpperWick)
+                crtBoxHistoryDrawings.push(crtBoxLowerWick)
+
+    crtBoxLastRenderIndex = index
+
+// Current candle data comes from the chart-native aggregation above.
+crtLiveDataAvailable =
+    crtShowBoxesInput and
+    crtBoxTfAllowed and
+    not na(crtBoxAggTime) and
+    not na(crtBoxAggOpen) and
+    not na(crtBoxAggHigh) and
+    not na(crtBoxAggLow) and
+    not na(crtBoxAggClose)
+
+// Use the exact same stored HTF start timestamp for live and historical
+// target-hour coloring. Do not derive it from the current chart bar time.
+crtLiveCandleHour = hour('America/New_York', crtBoxAggTime)
+crtLiveCandleSpecial =
+    crtLiveCandleHour == 6 or
+    crtLiveCandleHour == 10 or
+    crtLiveCandleHour == 14
+
+crtLiveCandleChanged =
+    na(crtBoxLastLiveOpen) or
+    crtBoxAggOpen != crtBoxLastLiveOpen or
+    crtBoxAggHigh != crtBoxLastLiveHigh or
+    crtBoxAggLow != crtBoxLastLiveLow or
+    crtBoxAggClose != crtBoxLastLiveClose or
+    crtLiveCandleSpecial != crtBoxLastLiveSpecial
+
+if isLast and crtLiveDataAvailable and crtLiveCandleChanged
+
+    // Replace only the current developing candle (body + two wicks).
+    for crtLiveCleanupIndex = 0 to 2
+        if crtBoxLiveDrawings.size > 0
+            oldLiveDrawing = crtBoxLiveDrawings.pop()
+            if not na(oldLiveDrawing)
+                remove(oldLiveDrawing)
+
+    crtDisplayCount = min(crtBoxHistory.size + 1, crtBoxMaxInput)
+
+    // The developing candle occupies the rightmost side-candle slot.
+    crtLiveCandleShift =
+        crtBoxOffset +
+        (crtBoxWidth + crtBoxGap) * (crtDisplayCount - 1)
+
+    crtLiveCandleLeft = index + crtLiveCandleShift
+    crtLiveCandleRight = crtLiveCandleLeft + crtBoxWidth
+    crtLiveCandleMiddle = crtLiveCandleLeft + floor(crtBoxWidth / 2)
+
+    crtLiveBodyTop = max(crtBoxAggOpen, crtBoxAggClose)
+    crtLiveBodyBottom = min(crtBoxAggOpen, crtBoxAggClose)
+
+    crtLiveCandleColor = crtLiveCandleSpecial ? #9C27B0 :
+        (crtBoxAggClose >= crtBoxAggOpen ? #00C853 : #F23645)
+
+    crtLiveCandleBorder = crtLiveCandleSpecial ? #9C27B0 : #202020
+
+    crtLiveCandleBody = box(
+        crtLiveCandleLeft,
+        crtLiveBodyTop,
+        crtLiveCandleRight,
+        crtLiveBodyBottom,
+        fade(crtLiveCandleColor, 25),
+        border = crtLiveCandleBorder,
+        width = 1
+    )
+
+    crtLiveUpperWick = segment(
+        crtLiveCandleMiddle,
+        crtBoxAggHigh,
+        crtLiveCandleMiddle,
+        crtLiveBodyTop,
+        crtLiveCandleBorder,
+        1,
+        'solid'
+    )
+
+    crtLiveLowerWick = segment(
+        crtLiveCandleMiddle,
+        crtLiveBodyBottom,
+        crtLiveCandleMiddle,
+        crtBoxAggLow,
+        crtLiveCandleBorder,
+        1,
+        'solid'
+    )
+
+    crtBoxLiveDrawings.push(crtLiveCandleBody)
+    crtBoxLiveDrawings.push(crtLiveUpperWick)
+    crtBoxLiveDrawings.push(crtLiveLowerWick)
+
+    // Cache the rendered values. Any next chart-price update that changes
+    // OHLC causes only the developing candle to be redrawn.
+    crtBoxLastLiveOpen = crtBoxAggOpen
+    crtBoxLastLiveHigh = crtBoxAggHigh
+    crtBoxLastLiveLow = crtBoxAggLow
+    crtBoxLastLiveClose = crtBoxAggClose
+    crtBoxLastLiveSpecial = crtLiveCandleSpecial
+
+// Remove retained drawings when the HTF candle display is disabled or the
+// selected side-candle timeframe cannot be represented by the chart interval.
+if isLast and (not crtShowBoxesInput or not crtBoxTfAllowed)
+
+    for crtHiddenHistoryCleanupIndex = 0 to crtBoxMaxInput * 3 - 1
+        if crtBoxHistoryDrawings.size > 0
+            oldHistoryDrawing = crtBoxHistoryDrawings.pop()
+            if not na(oldHistoryDrawing)
+                remove(oldHistoryDrawing)
+
+    for crtHiddenLiveCleanupIndex = 0 to 2
+        if crtBoxLiveDrawings.size > 0
+            oldLiveDrawing = crtBoxLiveDrawings.pop()
+            if not na(oldLiveDrawing)
+                remove(oldLiveDrawing)
+
+    crtBoxLastLiveOpen = na
+    crtBoxLastLiveHigh = na
+    crtBoxLastLiveLow = na
+    crtBoxLastLiveClose = na
+    crtBoxLastLiveSpecial = false
+
+
+
