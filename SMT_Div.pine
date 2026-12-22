@@ -1,194 +1,704 @@
-// This work is licensed under a Attribution-NonCommercial-ShareAlike 4.0 International (CC BY-NC-SA 4.0) https://creativecommons.org/licenses/by-nc-sa/4.0/
-// © LuxAlgo
-// Modified: default comparison symbols are ETHUSDT and BTCUSDT (a symbol equal to the chart symbol is skipped),
-// and a LIVE divergence line is drawn from the last swing to the forming candle while it is diverging.
- 
-//@version=6
-indicator("SMT Divergences", "SMT Divergences", overlay = true, max_lines_count = 500, max_labels_count = 500)
-//------------------------------------------------------------------------------
-//Settings
-//-----------------------------------------------------------------------------{
-length = input.int(3, 'Pivot Lookback', minval = 2)
- 
-//Symbol A
-useSym1 = input.bool(true, 'Comparison Symbol', inline = 'symA')
-sym1    = input.symbol('BINANCE:ETHUSDT', '', inline = 'symA')
- 
-//Symbol B
-useSym2 = input.bool(true, 'Comparison Symbol', inline = 'symB')
-sym2   = input.symbol('BINANCE:BTCUSDT', '', inline = 'symB')
- 
-//Live tracking
-showLive = input.bool(true, 'Live Divergence Line', group = 'Live', tooltip = 'While the current candle is forming, draws a dashed line from the last swing to the live candle when the chart and the comparison symbol are diverging against that swing. The line is removed again the moment they stop diverging, and the confirmed line replaces it when the next swing is confirmed.')
- 
-//Style
-bullDivCss = input.color(#ff1100, 'Swing High', group = 'Style')
-bearDivCss = input.color(#2157f3, 'Swing Low', group = 'Style')
- 
-//Dashboard
-showDash = input.bool(false, 'Show Dashboard', group = 'Dashboard')
-dashLoc  = input.string('Top Right', 'Location', options = ['Top Right', 'Bottom Right', 'Bottom Left'], group = 'Dashboard')
-textSize = input.string('Small', 'Size'        , options = ['Tiny', 'Small', 'Normal']                 , group = 'Dashboard')
- 
-//-----------------------------------------------------------------------------}
-//Function
-//-----------------------------------------------------------------------------{
-n = bar_index
- 
-get_hl() => [high, low, close]
- 
-//Swing highs divergences
-//live_y / live_sym = the forming candle's high (or low) on the chart and on the comparison symbol, tkr = the comparison ticker for the live label
-get_divergence(ph, y2, sym_y2, css, live_y, live_sym, tkr)=>
-    var float y1 = na
-    var float sym_y1 = na
-    var int x1 = na
-    var smt = 0
-    var line liveLn = na
-    var label liveLb = na
- 
-    if y2 != y2[1] and sym_y2 != sym_y2[1] 
-        //Test for SMT
-        if (y2 - y1) * (sym_y2 - sym_y1) < 0
-            line.new(n[length], y2, x1, y1, color = css)
- 
-            smt += 1
-        
-        sym_y1 := sym_y2
-        y1 := y2
-        x1 := n[length]
-    else if (ph and y2 > y2[1]) or (not ph and y2 < y2[1]) 
-        sym_y1 := na
-        y1 := y2
-        x1 := n[length]
- 
-    //Live line: rebuilt on every tick of the last candle, so it disappears as soon as the divergence does
-    if barstate.islast
-        if not na(liveLn)
-            line.delete(liveLn)
-            label.delete(liveLb)
-            liveLn := na
-            liveLb := na
-        if showLive and not na(y1) and not na(sym_y1) and not na(x1) and not na(live_y) and not na(live_sym)
-            if (live_y - y1) * (live_sym - sym_y1) < 0
-                liveLn := line.new(x1, y1, n, live_y, color = css, style = line.style_dashed)
-                liveLb := label.new(n, live_y, tkr
-                  , color = css
-                  , style = ph ? label.style_label_down : label.style_label_up
-                  , textcolor = color.white
-                  , size = size.tiny)
-    
-    smt
- 
-//-----------------------------------------------------------------------------}
-//Main variables
-//-----------------------------------------------------------------------------{
-var phN = 0
-var plN = 0
-var ph_smt1 = 0.
-var pl_smt1 = 0.
-var ph_smt2 = 0.
-var pl_smt2 = 0.
- 
-ticker1 = syminfo.ticker(sym1)
-ticker2 = syminfo.ticker(sym2)
- 
-//A comparison symbol that is the chart symbol itself is skipped (it can never diverge from itself)
-run1 = useSym1 and sym1 != syminfo.tickerid
-run2 = useSym2 and sym2 != syminfo.tickerid
- 
-//-----------------------------------------------------------------------------}
-//Detect swing highs/lows and divergences
-//-----------------------------------------------------------------------------{
-ph = fixnan(ta.pivothigh(length, length))
-pl = fixnan(ta.pivotlow(length, length))
-phN += ph != ph[1] ? 1 : 0
-plN += pl != pl[1] ? 1 : 0
- 
-//Comparison symbol pivots
-[h1, l1, c1] = request.security(sym1, timeframe.period, get_hl())
-[h2, l2, c2] = request.security(sym2, timeframe.period, get_hl())
- 
-//Detect swing high divergences
-if run1
-    sym_ph1 = fixnan(ta.pivothigh(h1, length, length))
-    sym_pl1 = fixnan(ta.pivotlow(l1, length, length))
- 
-    ph_smt1 := get_divergence(true, ph, sym_ph1, bullDivCss, high, h1, ticker1)
-    pl_smt1 := get_divergence(false, pl, sym_pl1, bearDivCss, low, l1, ticker1)
- 
-if run2
-    sym_ph2 = fixnan(ta.pivothigh(h2, length, length))
-    sym_pl2 = fixnan(ta.pivotlow(l2, length, length))
-    
-    ph_smt2 := get_divergence(true, ph, sym_ph2, bullDivCss, high, h2, ticker2)
-    pl_smt2 := get_divergence(false, pl, sym_pl2, bearDivCss, low, l2, ticker2)
- 
-txt = ''
-if ph != ph[1]
-    if ph_smt1 > ph_smt1[1]
-        txt += ticker1
-    if ph_smt2 > ph_smt2[1]
-        txt += txt != '' ? ' | ' : ''
-        txt += ticker2
- 
-    if txt != ''
-        label.new(n[length], ph, txt
-          , color = bullDivCss
-          , style = label.style_label_down
-          , textcolor = color.white
-          , size = size.tiny)
-else
-    if pl_smt1 > pl_smt1[1]
-        txt += ticker1
-    if pl_smt2 > pl_smt2[1]
-        txt += txt != '' ? ' | ' : ''
-        txt += ticker2
- 
-    if txt != ''
-        label.new(n[length], pl, txt
-          , color = bearDivCss
-          , style = label.style_label_up
-          , textcolor = color.white
-          , size = size.tiny)
-    
-//-----------------------------------------------------------------------------}
-//Tables
-//-----------------------------------------------------------------------------{
-var table_position = dashLoc == 'Bottom Left' ? position.bottom_left 
-  : dashLoc == 'Top Right' ? position.top_right 
-  : position.bottom_right
- 
-var table_size = textSize == 'Tiny' ? size.tiny 
-  : textSize == 'Small' ? size.small 
-  : size.normal
- 
-var tb = table.new(table_position, 3, 3
-  , bgcolor = #1e222d
-  , border_color = #373a46
-  , border_width = 1
-  , frame_color = #373a46
-  , frame_width = 1)
- 
-if barstate.isfirst and showDash
-    tb.cell(1, 0, 'Swing High', text_color = color.white)
-    tb.cell(2, 0, 'Swing Low', text_color = color.white)
-    
-    tb.cell(0, 1, ticker1, text_color = color.white)
-    tb.cell(0, 2, ticker2, text_color = color.white)
- 
-if barstate.islast and showDash
-    //Symbol 1
-    tb.cell(1, 1, str.format('{0} ({1, number, percent})', ph_smt1, phN > 0 ? ph_smt1 / phN : 0)
-      , text_color = bullDivCss)
-    tb.cell(2, 1, str.format('{0} ({1, number, percent})', pl_smt1, plN > 0 ? pl_smt1 / plN : 0)
-      , text_color = bearDivCss)
-    
-    //Symbol 2
-    tb.cell(1, 2, str.format('{0} ({1, number, percent})', ph_smt2, phN > 0 ? ph_smt2 / phN : 0)
-      , text_color = bullDivCss)
-    tb.cell(2, 2, str.format('{0} ({1, number, percent})', pl_smt2, plN > 0 ? pl_smt2 / plN : 0)
-      , text_color = bearDivCss)
- 
-//-----------------------------------------------------------------------------}
- 
+// Pravex Script v1
+indicator('SMT Div', overlay = true)
+
+// SMT v2: paired swing validation, chart-candle mapped HTF anchors,
+// and strict candle-range intersection filtering for every confirmed/live line.
+
+// ---------------------------------------------------------------
+// SETTINGS
+// ---------------------------------------------------------------
+
+symA = input.symbol('BTCUSDT', 'Symbol A (same as chart)')
+symB = input.symbol('ETHUSDT', 'Symbol B')
+
+L = input(3, 'Pivot length')
+tol = input(3, 'Match tolerance (chart candles)')
+maxAge = input(100, 'Max candles between swings (chart timeframe)')
+maxBack = input(3000, 'Max chart candles searched to place HTF swings')
+
+showLTF = input(true, 'Show chart-timeframe SMT')
+showHTF = input(true, 'Show higher-timeframe SMT')
+showConfirmed = input(true, 'Confirmed HTF SMT')
+showLive = input(true, 'Live SMT lines (chart and HTF)')
+
+showLabels = input(true, 'Show SMT Labels')
+keepN = input(10, 'Maximum SMT Lines', min = 1, max = 200)
+
+use1 = input(true, 'Timeframe 1 on')
+tf1 = input.timeframe('1h', 'Timeframe 1')
+
+use2 = input(true, 'Timeframe 2 on')
+tf2 = input.timeframe('4h', 'Timeframe 2')
+
+use3 = input(true, 'Timeframe 3 on')
+tf3 = input.timeframe('1D', 'Timeframe 3')
+
+// ---------------------------------------------------------------
+// GLOBAL DRAWING HISTORY
+// ---------------------------------------------------------------
+
+keep confirmedLines = []
+keep confirmedLabels = []
+keep liveLines = []
+keep liveLabels = []
+
+if isLast
+    for oldLine in liveLines
+        if not na(oldLine)
+            remove(oldLine)
+
+    for oldLabel in liveLabels
+        if not na(oldLabel)
+            remove(oldLabel)
+
+    liveLines.clear()
+    liveLabels.clear()
+
+// ---------------------------------------------------------------
+// DRAWING HELPERS
+// ---------------------------------------------------------------
+
+drawConfirmed(x1, y1, x2, y2, col, lineStyle, txt, price, place, labelX) =>
+    newLine = segment(x1, y1, x2, y2, col, 2, lineStyle)
+    newLabel = na
+
+    if showLabels
+        newLabel = label(txt, price, col, place, x = labelX)
+
+    confirmedLines.push(newLine)
+    confirmedLabels.push(newLabel)
+
+drawLive(x1, y1, x2, y2, col, txt, price, place, labelX) =>
+    newLine = segment(x1, y1, x2, y2, col, 2, 'dashed')
+    newLabel = na
+
+    if showLabels
+        newLabel = label(txt, price, col, place, x = labelX)
+
+    liveLines.push(newLine)
+    liveLabels.push(newLabel)
+
+// ---------------------------------------------------------------
+// VALIDATION HELPERS
+// ---------------------------------------------------------------
+
+// Unbounded check is used only for developing/live SMT.
+followed(src, t1, level, isHigh) =>
+    hit = false
+    for i = 0 to maxBack
+        if na(time[i])
+            break
+        if time[i] <= t1
+            break
+        if (isHigh and src[i] > level) or (not isHigh and src[i] < level)
+            hit = true
+            break
+    hit
+
+// Confirmed SMT must be evaluated only between the previous and paired
+// current pivots. Later price action must not retroactively cancel it.
+followedBetween(src, t1, t2, level, isHigh) =>
+    hit = false
+    validWindow = not na(t1) and not na(t2) and t2 > t1 and not na(level)
+
+    if validWindow
+        for i = 0 to maxBack
+            if na(time[i])
+                break
+
+            if time[i] <= t1
+                break
+
+            if time[i] < t2
+                if (isHigh and src[i] > level) or (not isHigh and src[i] < level)
+                    hit = true
+                    break
+
+    hit
+
+// Reject a segment only when its interpolated price actually passes through
+// an intermediate chart candle's full high-low range. A candle entirely on
+// one side of the line does not invalidate it. Endpoint candles are excluded
+// because the line is expected to meet their swing wick.
+clean(t1, y1, t2, y2, isHigh) =>
+    ok = not na(t1) and not na(t2) and not na(y1) and not na(y2) and t2 > t1
+
+    if ok
+        for i = 0 to maxBack
+            if na(time[i])
+                break
+
+            if time[i] <= t1
+                break
+
+            if time[i] < t2
+                lineY = y1 + (y2 - y1) * (time[i] - t1) / (t2 - t1)
+                candleTop = high[i]
+                candleBottom = low[i]
+
+                if not na(lineY) and not na(candleTop) and not na(candleBottom)
+                    // Strict inequalities allow a line to just touch a wick,
+                    // but never pass through the candle's high-low range.
+                    if lineY > candleBottom and lineY < candleTop
+                        ok = false
+                        break
+
+    ok
+
+// Locate the chart candle inside an HTF candle that actually made the
+// chart-symbol price used for the SMT drawing anchor. No guessed timestamp
+// is returned: if the chart candle cannot be found, the HTF drawing is skipped.
+findChartAnchorTime(htfTime, htfDuration, anchorPrice, isHigh) =>
+    anchorTime = na
+
+    if not na(htfTime) and not na(htfDuration) and not na(anchorPrice)
+        for i = 0 to maxBack
+            if na(time[i])
+                break
+
+            if time[i] < htfTime
+                break
+
+            if time[i] < htfTime + htfDuration
+                priceHit = isHigh ? high[i] == anchorPrice : low[i] == anchorPrice
+                if priceHit
+                    anchorTime = time[i]
+                    break
+
+    anchorTime
+
+// ---------------------------------------------------------------
+// PART 1: CHART-TIMEFRAME SMT
+// ---------------------------------------------------------------
+
+phA = symbol(symA, pivotHigh(L, L))
+plA = symbol(symA, pivotLow(L, L))
+phB = symbol(symB, pivotHigh(L, L))
+plB = symbol(symB, pivotLow(L, L))
+
+// The chart should be Symbol A. Symbol B is aligned to chart candles.
+lAh = symbol(symA, high)
+lBh = symbol(symB, high)
+lAl = symbol(symA, low)
+lBl = symbol(symB, low)
+
+keep ahP1 = na
+keep ahI1 = na
+keep ahP0 = na
+keep ahI0 = na
+
+keep bhP1 = na
+keep bhI1 = na
+keep bhP0 = na
+keep bhI0 = na
+
+keep alP1 = na
+keep alI1 = na
+keep alP0 = na
+keep alI0 = na
+
+keep blP1 = na
+keep blI1 = na
+keep blP0 = na
+keep blI0 = na
+
+keep lastHA = -1
+keep lastHB = -1
+keep lastLA = -1
+keep lastLB = -1
+
+keep runHighA = na
+keep runHighAIndex = na
+keep runHighB = na
+keep runHighBIndex = na
+
+keep runLowA = na
+keep runLowAIndex = na
+keep runLowB = na
+keep runLowBIndex = na
+
+if phA > 0
+    ahP0 = ahP1
+    ahI0 = ahI1
+    ahP1 = phA
+    ahI1 = index - L
+
+    runHighA = phA
+    runHighAIndex = index - L
+
+    for scanAHigh = 0 to L - 1
+        if not na(lAh[scanAHigh]) and lAh[scanAHigh] > runHighA
+            runHighA = lAh[scanAHigh]
+            runHighAIndex = index - scanAHigh
+
+if phB > 0
+    bhP0 = bhP1
+    bhI0 = bhI1
+    bhP1 = phB
+    bhI1 = index - L
+
+    runHighB = phB
+    runHighBIndex = index - L
+
+    for scanBHigh = 0 to L - 1
+        if not na(lBh[scanBHigh]) and lBh[scanBHigh] > runHighB
+            runHighB = lBh[scanBHigh]
+            runHighBIndex = index - scanBHigh
+
+if plA > 0
+    alP0 = alP1
+    alI0 = alI1
+    alP1 = plA
+    alI1 = index - L
+
+    runLowA = plA
+    runLowAIndex = index - L
+
+    for scanALow = 0 to L - 1
+        if not na(lAl[scanALow]) and lAl[scanALow] < runLowA
+            runLowA = lAl[scanALow]
+            runLowAIndex = index - scanALow
+
+if plB > 0
+    blP0 = blP1
+    blI0 = blI1
+    blP1 = plB
+    blI1 = index - L
+
+    runLowB = plB
+    runLowBIndex = index - L
+
+    for scanBLow = 0 to L - 1
+        if not na(lBl[scanBLow]) and lBl[scanBLow] < runLowB
+            runLowB = lBl[scanBLow]
+            runLowBIndex = index - scanBLow
+
+// Continue tracking independent market extremes after each latest pivot.
+if not na(lAh) and (na(runHighA) or lAh > runHighA)
+    runHighA = lAh
+    runHighAIndex = index
+
+if not na(lBh) and (na(runHighB) or lBh > runHighB)
+    runHighB = lBh
+    runHighBIndex = index
+
+if not na(lAl) and (na(runLowA) or lAl < runLowA)
+    runLowA = lAl
+    runLowAIndex = index
+
+if not na(lBl) and (na(runLowB) or lBl < runLowB)
+    runLowB = lBl
+    runLowBIndex = index
+
+// CONFIRMED CHART-TIMEFRAME SMT
+evH = phA > 0 or phB > 0
+
+aTookH = false
+bTookH = false
+pairHighEndTime = na
+
+if not na(ahI1) and not na(bhI1)
+    pairHighEndIndex = max(ahI1, bhI1)
+    pairHighEndTime = time[index - pairHighEndIndex]
+
+okH =
+    not na(ahI0) and not na(bhI0) and
+    not na(ahI1) and not na(bhI1) and
+    abs(ahI1 - bhI1) <= tol and
+    abs(ahI0 - bhI0) <= tol and
+    ahI1 > ahI0 and bhI1 > bhI0 and
+    ahI1 - ahI0 <= maxAge and
+    bhI1 - bhI0 <= maxAge
+
+if evH and okH and not na(pairHighEndTime)
+    aTookH = followedBetween(lAh, time[index - ahI0], pairHighEndTime, ahP0, true)
+    bTookH = followedBetween(lBh, time[index - bhI0], pairHighEndTime, bhP0, true)
+
+newH =
+    showLTF and evH and okH and
+    aTookH != bTookH and
+    (ahI1 != lastHA or bhI1 != lastHB)
+
+evL = plA > 0 or plB > 0
+
+aTookL = false
+bTookL = false
+pairLowEndTime = na
+
+if not na(alI1) and not na(blI1)
+    pairLowEndIndex = max(alI1, blI1)
+    pairLowEndTime = time[index - pairLowEndIndex]
+
+okL =
+    not na(alI0) and not na(blI0) and
+    not na(alI1) and not na(blI1) and
+    abs(alI1 - blI1) <= tol and
+    abs(alI0 - blI0) <= tol and
+    alI1 > alI0 and blI1 > blI0 and
+    alI1 - alI0 <= maxAge and
+    blI1 - blI0 <= maxAge
+
+if evL and okL and not na(pairLowEndTime)
+    aTookL = followedBetween(lAl, time[index - alI0], pairLowEndTime, alP0, false)
+    bTookL = followedBetween(lBl, time[index - blI0], pairLowEndTime, blP0, false)
+
+newL =
+    showLTF and evL and okL and
+    aTookL != bTookL and
+    (alI1 != lastLA or blI1 != lastLB)
+
+if newH
+    newH = clean(
+        time[index - ahI0], ahP0,
+        time[index - ahI1], ahP1,
+        true
+    )
+
+if newL
+    newL = clean(
+        time[index - alI0], alP0,
+        time[index - alI1], alP1,
+        false
+    )
+
+if newH
+    lastHA = ahI1
+    lastHB = bhI1
+
+    failerH = aTookH ? symB : symA
+    drawConfirmed(
+        ahI0, ahP0,
+        ahI1, ahP1,
+        #ff1100, 'dashed',
+        '{failerH} LH',
+        ahP1, 'above', ahI1
+    )
+
+if newL
+    lastLA = alI1
+    lastLB = blI1
+
+    failerL = aTookL ? symB : symA
+    drawConfirmed(
+        alI0, alP0,
+        alI1, alP1,
+        #2157f3, 'dashed',
+        '{failerL} HL',
+        alP1, 'below', alI1
+    )
+
+alert(newH, 'SMT Div: swing high divergence')
+alert(newL, 'SMT Div: swing low divergence')
+
+// ---------------------------------------------------------------
+// LIVE CHART-TIMEFRAME SMT — ANCHORED TO THE CHART MARKET EXTREME
+// ---------------------------------------------------------------
+
+if isLast and showLTF and showLive
+
+    if not na(ahI1) and not na(bhI1) and
+        not na(runHighA) and not na(runHighB) and
+        abs(ahI1 - bhI1) <= tol
+
+        aTookLiveH = runHighA > ahP1
+        bTookLiveH = runHighB > bhP1
+
+        if aTookLiveH != bTookLiveH and
+            clean(
+                time[index - ahI1], ahP1,
+                time[index - runHighAIndex], runHighA,
+                true
+            )
+
+            liveFailH = aTookLiveH ? symB : symA
+            liveTextH = runHighAIndex == index and not isClosed ?
+                '{liveFailH} LH live' : '{liveFailH} LH'
+
+            drawLive(
+                ahI1, ahP1,
+                runHighAIndex, runHighA,
+                #ff1100,
+                liveTextH,
+                runHighA, 'above', runHighAIndex
+            )
+
+    if not na(alI1) and not na(blI1) and
+        not na(runLowA) and not na(runLowB) and
+        abs(alI1 - blI1) <= tol
+
+        aTookLiveL = runLowA < alP1
+        bTookLiveL = runLowB < blP1
+
+        if aTookLiveL != bTookLiveL and
+            clean(
+                time[index - alI1], alP1,
+                time[index - runLowAIndex], runLowA,
+                false
+            )
+
+            liveFailL = aTookLiveL ? symB : symA
+            liveTextL = runLowAIndex == index and not isClosed ?
+                '{liveFailL} HL live' : '{liveFailL} HL'
+
+            drawLive(
+                alI1, alP1,
+                runLowAIndex, runLowA,
+                #2157f3,
+                liveTextL,
+                runLowA, 'below', runLowAIndex
+            )
+
+// ---------------------------------------------------------------
+// PART 2: HIGHER-TIMEFRAME SMT
+// ---------------------------------------------------------------
+
+side(isHigh, pv, pt, ov, dv, lp, lo, ld, dur, lt, tfName, owner, other, col, on, oth) =>
+
+    keep prevP = na
+    keep prevO = na
+    keep prevD = na
+    keep prevT = na
+    keep lastT = -1
+
+    // The owner market's running extreme is tracked separately from the
+    // chart-symbol price used as the actual plotted endpoint.
+    keep liveAnchorRefTime = na
+    keep liveOwnerExtreme = na
+    keep liveChartExtreme = na
+    keep liveChartExtremeTime = na
+
+    fired = false
+    kind = isHigh ? 'LH' : 'HL'
+    place = isHigh ? 'above' : 'below'
+
+    own = owner == symA ? (isHigh ? lAh : lAl) : (isHigh ? lBh : lBl)
+
+    if on and not na(pv) and pv > 0 and not na(pt) and pt != lastT
+
+        lastT = pt
+        xt = findChartAnchorTime(pt, dur, dv, isHigh)
+
+        // Confirmed SMT is bounded by the actual current pivot time. A later
+        // break by the comparison market cannot erase this historical signal.
+        if not na(prevP) and showConfirmed and not na(xt) and not na(prevT)
+
+            div = isHigh ? pv > prevP : pv < prevP
+            otherTookBeforeCurrentPivot = followedBetween(oth, prevT, xt, prevO, isHigh)
+            lineIsClear = clean(prevT, prevD, xt, dv, isHigh)
+
+            if div and not otherTookBeforeCurrentPivot and lineIsClear
+
+                fired = true
+                drawConfirmed(
+                    prevT, prevD,
+                    xt, dv,
+                    col, 'solid',
+                    '{tfName} {other} {kind}',
+                    dv, place, xt
+                )
+
+        prevP = pv
+        prevO = ov
+        prevD = dv
+        prevT = xt
+
+        // Reset the live pair tracker at this confirmed HTF pivot, then replay
+        // the chart-timeframe candles after it to find where the owner market
+        // actually made its latest new extreme. The plotted price is always
+        // Symbol A's price on that same candle.
+        liveAnchorRefTime = xt
+        liveOwnerExtreme = pv
+        liveChartExtreme = dv
+        liveChartExtremeTime = xt
+
+        if not na(xt)
+            for anchorScan = 0 to maxBack
+                if na(time[anchorScan])
+                    break
+
+                if time[anchorScan] < xt
+                    break
+
+                ownerValue = own[anchorScan]
+                if not na(ownerValue)
+                    ownerMadeNewExtreme = isHigh ?
+                        ownerValue > liveOwnerExtreme :
+                        ownerValue < liveOwnerExtreme
+
+                    if ownerMadeNewExtreme
+                        liveOwnerExtreme = ownerValue
+                        liveChartExtreme = isHigh ? high[anchorScan] : low[anchorScan]
+                        liveChartExtremeTime = time[anchorScan]
+
+    // Follow the owner's new extremes live. Store the chart-symbol high/low
+    // from the exact same chart candle as the owner's new extreme.
+    if on and not na(liveAnchorRefTime) and time >= liveAnchorRefTime and not na(own)
+
+        currentOwnerMadeNewExtreme = isHigh ?
+            own > liveOwnerExtreme :
+            own < liveOwnerExtreme
+
+        if currentOwnerMadeNewExtreme
+            liveOwnerExtreme = own
+            liveChartExtreme = isHigh ? high : low
+            liveChartExtremeTime = time
+
+    // A developing divergence is displayed only while the other market has
+    // not taken its prior corresponding pivot, and only if the line is clear.
+    if isLast and on and showLive and
+        not na(prevP) and not na(prevO) and
+        not na(prevT) and not na(prevD) and
+        not na(liveChartExtremeTime) and not na(liveChartExtreme)
+
+        liveDiv = followed(own, prevT, prevP, isHigh)
+        otherCaughtUp = followed(oth, prevT, prevO, isHigh)
+        liveLineIsClear = clean(
+            prevT, prevD,
+            liveChartExtremeTime, liveChartExtreme,
+            isHigh
+        )
+
+        if liveDiv and not otherCaughtUp and liveLineIsClear
+
+            liveText = liveChartExtremeTime == time and not isClosed ?
+                '{tfName} {other} {kind} live' : '{tfName} {other} {kind}'
+
+            drawLive(
+                prevT, prevD,
+                liveChartExtremeTime, liveChartExtreme,
+                col,
+                liveText,
+                liveChartExtreme, place, liveChartExtremeTime
+            )
+
+    fired
+
+// ---------------------------------------------------------------
+// TIMEFRAME 1
+// ---------------------------------------------------------------
+
+on1 = showHTF and use1
+
+pHA1 = symbol(symA, tf1, pivotHigh(L, L))
+pLA1 = symbol(symA, tf1, pivotLow(L, L))
+pHB1 = symbol(symB, tf1, pivotHigh(L, L))
+pLB1 = symbol(symB, tf1, pivotLow(L, L))
+
+tA1 = symbol(symA, tf1, time[L])
+tB1 = symbol(symB, tf1, time[L])
+
+aH1 = symbol(symA, tf1, high[L])
+aL1 = symbol(symA, tf1, low[L])
+bH1 = symbol(symB, tf1, high[L])
+bL1 = symbol(symB, tf1, low[L])
+
+lAH1 = symbol(symA, tf1, high, live = true)
+lAL1 = symbol(symA, tf1, low, live = true)
+lBH1 = symbol(symB, tf1, high, live = true)
+lBL1 = symbol(symB, tf1, low, live = true)
+
+dur1 = symbol(symA, tf1, time - time[1])
+lt1 = symbol(symA, tf1, time, live = true)
+
+f1a = side(true, pHA1, tA1, bH1, pHA1, lAH1, lBH1, lAH1, dur1, lt1, tf1, symA, symB, #ff1100, on1, lBh)
+f1b = side(false, pLA1, tA1, bL1, pLA1, lAL1, lBL1, lAL1, dur1, lt1, tf1, symA, symB, #2157f3, on1, lBl)
+f1c = side(true, pHB1, tB1, aH1, aH1, lBH1, lAH1, lAH1, dur1, lt1, tf1, symB, symA, #ff1100, on1, lAh)
+f1d = side(false, pLB1, tB1, aL1, aL1, lBL1, lAL1, lAL1, dur1, lt1, tf1, symB, symA, #2157f3, on1, lAl)
+
+alert(f1a or f1b or f1c or f1d, 'SMT Div: timeframe 1 divergence')
+
+// ---------------------------------------------------------------
+// TIMEFRAME 2
+// ---------------------------------------------------------------
+
+on2 = showHTF and use2
+
+pHA2 = symbol(symA, tf2, pivotHigh(L, L))
+pLA2 = symbol(symA, tf2, pivotLow(L, L))
+pHB2 = symbol(symB, tf2, pivotHigh(L, L))
+pLB2 = symbol(symB, tf2, pivotLow(L, L))
+
+tA2 = symbol(symA, tf2, time[L])
+tB2 = symbol(symB, tf2, time[L])
+
+aH2 = symbol(symA, tf2, high[L])
+aL2 = symbol(symA, tf2, low[L])
+bH2 = symbol(symB, tf2, high[L])
+bL2 = symbol(symB, tf2, low[L])
+
+lAH2 = symbol(symA, tf2, high, live = true)
+lAL2 = symbol(symA, tf2, low, live = true)
+lBH2 = symbol(symB, tf2, high, live = true)
+lBL2 = symbol(symB, tf2, low, live = true)
+
+dur2 = symbol(symA, tf2, time - time[1])
+lt2 = symbol(symA, tf2, time, live = true)
+
+f2a = side(true, pHA2, tA2, bH2, pHA2, lAH2, lBH2, lAH2, dur2, lt2, tf2, symA, symB, #ff1100, on2, lBh)
+f2b = side(false, pLA2, tA2, bL2, pLA2, lAL2, lBL2, lAL2, dur2, lt2, tf2, symA, symB, #2157f3, on2, lBl)
+f2c = side(true, pHB2, tB2, aH2, aH2, lBH2, lAH2, lAH2, dur2, lt2, tf2, symB, symA, #ff1100, on2, lAh)
+f2d = side(false, pLB2, tB2, aL2, aL2, lBL2, lAL2, lAL2, dur2, lt2, tf2, symB, symA, #2157f3, on2, lAl)
+
+alert(f2a or f2b or f2c or f2d, 'SMT Div: timeframe 2 divergence')
+
+// ---------------------------------------------------------------
+// TIMEFRAME 3
+// ---------------------------------------------------------------
+
+on3 = showHTF and use3
+
+pHA3 = symbol(symA, tf3, pivotHigh(L, L))
+pLA3 = symbol(symA, tf3, pivotLow(L, L))
+pHB3 = symbol(symB, tf3, pivotHigh(L, L))
+pLB3 = symbol(symB, tf3, pivotLow(L, L))
+
+tA3 = symbol(symA, tf3, time[L])
+tB3 = symbol(symB, tf3, time[L])
+
+aH3 = symbol(symA, tf3, high[L])
+aL3 = symbol(symA, tf3, low[L])
+bH3 = symbol(symB, tf3, high[L])
+bL3 = symbol(symB, tf3, low[L])
+
+lAH3 = symbol(symA, tf3, high, live = true)
+lAL3 = symbol(symA, tf3, low, live = true)
+lBH3 = symbol(symB, tf3, high, live = true)
+lBL3 = symbol(symB, tf3, low, live = true)
+
+dur3 = symbol(symA, tf3, time - time[1])
+lt3 = symbol(symA, tf3, time, live = true)
+
+f3a = side(true, pHA3, tA3, bH3, pHA3, lAH3, lBH3, lAH3, dur3, lt3, tf3, symA, symB, #ff1100, on3, lBh)
+f3b = side(false, pLA3, tA3, bL3, pLA3, lAL3, lBL3, lAL3, dur3, lt3, tf3, symA, symB, #2157f3, on3, lBl)
+f3c = side(true, pHB3, tB3, aH3, aH3, lBH3, lAH3, lAH3, dur3, lt3, tf3, symB, symA, #ff1100, on3, lAh)
+f3d = side(false, pLB3, tB3, aL3, aL3, lBL3, lAL3, lAL3, dur3, lt3, tf3, symB, symA, #2157f3, on3, lAl)
+
+alert(f3a or f3b or f3c or f3d, 'SMT Div: timeframe 3 divergence')
+
+// ---------------------------------------------------------------
+// GLOBAL LIMIT ENFORCEMENT
+// ---------------------------------------------------------------
+
+// Confirmed and live drawings share one limit. Oldest confirmed drawings
+// are removed first; only when none remain is the oldest live drawing removed.
+for i = 0 to 249
+    totalDrawings = confirmedLines.size + liveLines.size
+
+    if totalDrawings > keepN
+        if confirmedLines.size > 0
+            oldLine = confirmedLines.shift()
+            oldLabel = confirmedLabels.shift()
+
+            if not na(oldLine)
+                remove(oldLine)
+            if not na(oldLabel)
+                remove(oldLabel)
+
+        else if liveLines.size > 0
+            oldLine = liveLines.shift()
+            oldLabel = liveLabels.shift()
+
+            if not na(oldLine)
+                remove(oldLine)
+            if not na(oldLabel)
+                remove(oldLabel)
